@@ -75,6 +75,31 @@
 
 (declaim (ftype function sheet-opaque-background-rgb))
 
+(defun widget-bounds (sheet)
+  (cond ((typep sheet 'viewport) (cluim::inner-bounds sheet))
+        (t
+         (multiple-value-bind (left top width height) (sheet-bounds sheet)
+           (let ((parent (sheet-parent sheet)))
+             (if (and (typep sheet 'recording-pane) (typep parent 'viewport))
+                 ;; A recording pane's logical extent can exceed the range
+                 ;; of X11 window positions and Cairo backing surface sizes.
+                 (multiple-value-bind (view-x view-y view-width view-height)
+                     (cluim::inner-bounds parent)
+                   (let* ((view-right (+ view-x view-width))
+                          (view-bottom (+ view-y view-height))
+                          (x (min view-right (max left view-x)))
+                          (y (min view-bottom (max top view-y))))
+                     (values x y
+                             (max 0 (- (min (+ left width) view-right) x))
+                             (max 0 (- (min (+ top height) view-bottom) y))
+                             (- x left) (- y top))))
+                 (values left top width height)))))))
+
+(defun widget-origin-in-sheet (sheet)
+  (multiple-value-bind (left top width height x y) (widget-bounds sheet)
+    (declare (ignore left top width height))
+    (values (or x 0) (or y 0))))
+
 ;; Paint in canvas-local coordinates, not in frame or viewport coordinates.
 ;; Barium coalesces exposure and REDRAW requests by native widget; exposure
 ;; rectangles are not carried through its :DRAW signal. Repaint the full
@@ -83,16 +108,19 @@
   (when (current-widget-p port sheet window canvas)
     (let ((width (barium:get-width canvas))
           (height (barium:get-height canvas)))
-      (barium:with-cairo (cr canvas)
-        (barium:set-source-rgb cr (sheet-opaque-background-rgb port sheet))
-        (barium.cairo:paint cr)
-        (paint-sheet sheet
-                     (make-instance 'barium-medium :context cr :port port :sheet sheet
-                                    :drawable (barium:get-surface canvas) :local-coordinates-p t
-                                    :foreground (get-default-foreground port sheet)
-                                    :background (get-default-background port sheet)
-                                    :default-text-style (get-default-text-style port sheet))
-                     (make-rectangle 0 0 width height)))
+      (multiple-value-bind (x y) (widget-origin-in-sheet sheet)
+        (barium:with-cairo (cr canvas)
+          (barium:set-source-rgb cr (sheet-opaque-background-rgb port sheet))
+          (barium.cairo:paint cr)
+          (unless (and (zerop x) (zerop y))
+            (barium.cairo:translate cr (float (- x) 1d0) (float (- y) 1d0)))
+          (paint-sheet sheet
+                       (make-instance 'barium-medium :context cr :port port :sheet sheet
+                                      :drawable (barium:get-surface canvas) :local-coordinates-p t
+                                      :foreground (get-default-foreground port sheet)
+                                      :background (get-default-background port sheet)
+                                      :default-text-style (get-default-text-style port sheet))
+                       (make-rectangle x y (+ x width) (+ y height)))))
       (when (and (on-paint port) (current-widget-p port sheet window canvas))
         (funcall (on-paint port) sheet)))))
 
@@ -174,7 +202,7 @@
         (cffi:foreign-funcall "XClearWindow" :pointer display :unsigned-long window :int)))))
 
 (defun realize-gadget-canvas (port sheet window)
-  (multiple-value-bind (left top width height) (sheet-bounds sheet)
+  (multiple-value-bind (left top width height) (widget-bounds sheet)
     (let ((view (sheet-viewport sheet)))
       (when view
         (multiple-value-bind (x y) (cluim::inner-bounds view)
@@ -206,9 +234,6 @@
   (setf (gethash sheet (native-widgets port (sheet-frame sheet)))
         (make-instance 'barium:label :parent (widget-parent port sheet window) :text (gadget-label sheet)
                                  :x-align :left :padding 0)))
-
-(defun widget-bounds (sheet)
-  (if (typep sheet 'viewport) (cluim::inner-bounds sheet) (sheet-bounds sheet)))
 
 (defgeneric widget-representation-current-p (sheet widget))
 (defmethod widget-representation-current-p (sheet widget)

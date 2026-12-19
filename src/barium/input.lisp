@@ -133,10 +133,12 @@
           (port-modifier-state port) modifiers)
     (when (and (eq type 'pointer-motion-event) (plusp buttons))
       (setf type 'pointer-drag-event button buttons))
-    (let ((args (when (member type '(pointer-enter-event pointer-exit-event))
-                  (list :kind kind))))
-      (distribute-event port (apply #'make-instance type :sheet sheet :pointer pointer
-                                    :x x :y y :button button :modifier-state modifiers args)))))
+    (multiple-value-bind (offset-x offset-y) (widget-origin-in-sheet sheet)
+      (let ((args (when (member type '(pointer-enter-event pointer-exit-event))
+                    (list :kind kind))))
+        (distribute-event port (apply #'make-instance type :sheet sheet :pointer pointer
+                                      :x (+ x offset-x) :y (+ y offset-y)
+                                      :button button :modifier-state modifiers args))))))
 
 (defun bind-pointer-crossings (port sheet widget live-p &key window-p)
   (barium:add-event-flags widget '(:enter-window-mask :leave-window-mask))
