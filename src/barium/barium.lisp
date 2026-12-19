@@ -79,12 +79,13 @@
   (cond ((typep sheet 'viewport) (cluim::inner-bounds sheet))
         (t
          (multiple-value-bind (left top width height) (sheet-bounds sheet)
-           (let ((parent (sheet-parent sheet)))
-             (if (and (typep sheet 'recording-pane) (typep parent 'viewport))
-                 ;; A recording pane's logical extent can exceed the range
-                 ;; of X11 window positions and Cairo backing surface sizes.
+           (let ((view (and (typep sheet 'drawing-pane) (sheet-viewport sheet))))
+             (if view
+                 ;; Drawing panes can exceed the range of X11 window positions
+                 ;; and Cairo backing surface sizes, including live children
+                 ;; embedded in a scrolled recording pane.
                  (multiple-value-bind (view-x view-y view-width view-height)
-                     (cluim::inner-bounds parent)
+                     (cluim::inner-bounds view)
                    (let* ((view-right (+ view-x view-width))
                           (view-bottom (+ view-y view-height))
                           (x (min view-right (max left view-x)))

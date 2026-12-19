@@ -51,6 +51,7 @@
    (left :initform 0 :accessor first-column)
    (cell :initform nil :accessor cell-width)
    (height-per-line :initform nil :accessor row-height)
+   (margin :initarg :margin :initform 6 :reader editor-margin)
    (font :initform (make-text-style :family :monospace :size 15) :accessor editor-font))
   (:default-initargs :width 720 :height 440))
 
@@ -66,8 +67,6 @@
         (slot-value pane 'command-set) (find-command-set name)))
 
 (defgeneric editor-feedback (pane message))
-
-(defconstant +margin+ 6)
 
 (defun next-column (column char)
   (if (char= char #\Tab) (* 4 (1+ (floor column 4))) (1+ column)))

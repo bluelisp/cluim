@@ -19,8 +19,8 @@
 
 (defun move-point-to-pointer (pane event)
   (let* ((buffer (editor-buffer pane))
-         (row (+ (first-row pane) (floor (- (event-y event) +margin+) (row-height pane))))
-         (column (+ (first-column pane) (/ (- (event-x event) +margin+) (cell-width pane))))
+         (row (+ (first-row pane) (floor (- (event-y event) (editor-margin pane)) (row-height pane))))
+         (column (+ (first-column pane) (/ (- (event-x event) (editor-margin pane)) (cell-width pane))))
          (line (buffer-line buffer (max 0 (min row (1- (count-lines buffer)))))))
     (move-bp! (editor-point pane) line (nearest-index line column))
     (setf (goal-column pane) nil)))
