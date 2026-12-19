@@ -120,9 +120,9 @@
 (defun (setf frame-selected-model) (model frame)
   (let* ((selected-p (not (null model)))
          (can-add-p (and model (not (null (sheet-potential-child-classes model))))))
-    (setf (command-enabled-p 'frame-add-sheet frame) can-add-p
-          (command-enabled-p 'frame-remove-sheet frame) selected-p
-          (command-enabled-p 'frame-sheet-properties frame) selected-p
+    (setf (command-enabled-p #'frame-add-sheet frame) can-add-p
+          (command-enabled-p #'frame-remove-sheet frame) selected-p
+          (command-enabled-p #'frame-sheet-properties frame) selected-p
           (gadget-enabled-p (add-button frame)) can-add-p
           (gadget-enabled-p (remove-button frame)) selected-p
           (gadget-enabled-p (properties-button frame)) selected-p
@@ -138,9 +138,9 @@
          (model (frame-model-frame frame))
          (roots (tree-control-roots tree))
          (frame-p (not (null model))))
-    (setf (command-enabled-p 'frame-save-file frame) frame-p
-          (command-enabled-p 'frame-save-as-file frame) frame-p
-          (command-enabled-p 'frame-refresh-representation frame) frame-p
+    (setf (command-enabled-p #'frame-save-file frame) frame-p
+          (command-enabled-p #'frame-save-as-file frame) frame-p
+          (command-enabled-p #'frame-refresh-representation frame) frame-p
           (gadget-enabled-p (preview-button frame)) frame-p
           (gadget-label (status frame)) (if model (model-title model)
                                            "Choose File > New to create an interface"))

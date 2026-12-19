@@ -20,6 +20,14 @@
   (multiple-value-bind (width height) (sheet-size sheet)
     (native-sheet-input sheet (floor width 2) (floor height 2) "click" "1")))
 
+(defun find-menu-button (frame label)
+  (do-sheet-tree (lambda (sheet)
+                   (when (and (typep sheet 'menu-button)
+                              (string= label (gadget-label sheet)))
+                     (return-from find-menu-button sheet)))
+                 (frame-menu-bar frame))
+  (error "Menu button ~S is missing." label))
+
 (defun exercise-example (label steps &key on-dialog)
   (let ((harness (make-instance 'cluim.examples::examples-harness :title "Examples"))
         (main-frame nil)
@@ -79,6 +87,8 @@
   (exercise-example
    "Interface Builder"
    (list (lambda (frame)
+           (assert (not (gadget-enabled-p (find-menu-button frame "&Save"))))
+           (assert (not (gadget-enabled-p (find-menu-button frame "Save &As..."))))
            (click-sheet (first (sheet-children (first (sheet-children (frame-layout frame)))))))
          (lambda (frame)
            (assert (cluim.interface-builder::frame-model-frame frame))
@@ -96,9 +106,13 @@
                              (first (cluim.interface-builder::model-children layout))) 'text-field))
              (assert (frame-running-p (frame-port frame) preview))
              (assert (typep (first (sheet-children (frame-layout preview))) 'text-field))
-             (assert (search "cluim:text-field"
-                             (with-output-to-string (stream)
-                               (cluim.interface-builder::print-model stream model)))))))
+             (let ((save (find-menu-button frame "&Save")))
+               (assert (gadget-enabled-p save))
+               (assert (gadget-enabled-p (find-menu-button frame "Save &As...")))
+               (uiop:with-temporary-file (:pathname file :type "lisp")
+                 (setf (cluim.interface-builder::model-filename model) file)
+                 (activate-gadget save)
+                 (assert (search "cluim:text-field" (uiop:read-file-string file))))))))
    :on-dialog (lambda (dialog)
                 (let* ((view (scroller-sheet (frame-layout dialog)))
                        (control (cluim::sheet-child view))
