@@ -1,0 +1,30 @@
+;;; Module:    win32-duim-regression-test-suite
+;;; Author:    Andy Armstrong, Scott McKay
+;;; Synopsis:  A regression test-suite for Win32 DUIM
+;;; Copyright:    Original Code is Copyright (c) 1995-2004 Functional Objects, Inc.
+;;;               All rights reserved.
+;;; License:      See License.txt in this distribution for details.
+;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+;/ Bug 4254: DUIM: draw-line and draw-text don't play very well together
+
+(define-frame <bug-4254-frame> <simple-frame>
+  pane (drawing-pane frame)
+    (make <line-and-text-pane> :width 300 :height 200)
+  (layout frame)
+    (drawing-pane frame))
+
+(defclass <line-and-text-pane> (<drawing-pane>) ())
+
+(defmethod handle-repaint
+    ((sheet <line-and-text-pane>) (medium <medium>) (region <region>))
+ (declare (dylan-results))
+  (ignore region)
+  (draw-line medium 10 10 20 20)
+  (draw-text medium "Hello" 10 60)
+  (draw-line medium 10 80 20 80)
+  (draw-text medium "Hello" 10 100))
+
+(install-test
+  <bug-4254-frame> 4254
+   "DUIM: draw-line and draw-text don't play very well together"
+   "Make sure that both two lines and two pieces of text are displayed.")
