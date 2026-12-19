@@ -83,6 +83,26 @@
            (assert (= 10 (gadget-value (gadget-value chart))))
            (assert (equalp #(1) (gadget-selection chart)))))))
 
+(defun inspector-sheet (frame predicate)
+  (do-sheet-tree (lambda (sheet)
+                   (when (funcall predicate sheet)
+                     (return-from inspector-sheet sheet)))
+                 (frame-layout frame))
+  (error "Inspector control is missing."))
+
+(exercise-example
+ "Inspector"
+ (list (lambda (frame)
+         (assert (string= "CLUIM Inspector" (frame-title frame)))
+         (let ((choice (inspector-sheet frame (lambda (sheet) (typep sheet 'segmented-choice)))))
+           (assert (string= "Two" (gadget-value choice))))
+         (click-sheet (inspector-sheet frame (lambda (sheet)
+                                              (and (typep sheet 'push-button)
+                                                   (equal "Reset to Mixed" (gadget-documentation sheet)))))))
+       (lambda (frame)
+         (let ((choice (inspector-sheet frame (lambda (sheet) (typep sheet 'segmented-choice)))))
+           (assert (eq +gadget-mixed-value+ (gadget-value choice)))))))
+
 (let ((choice-names '("Column Layout" "Text Field")))
   (exercise-example
    "Interface Builder"

@@ -217,6 +217,53 @@
 (defmethod set-scroll-position ((view viewport) x y)
   (scroll-viewport view x y))
 
+(export '(ensure-sheet-visible))
+
+(defun ensure-sheet-visible (sheet &key (margin 2))
+  "Scroll containing viewports from inner to outer to reveal SHEET.
+Return true if any scroll offset changed."
+  (check-type margin (real 0))
+  (let ((frame (sheet-frame sheet))
+        (adjusted nil))
+    (unless (and frame (sheet-parent sheet)
+                 (loop for node = sheet then (sheet-parent node)
+                       for parent = (sheet-parent node)
+                       while parent
+                       always (and (find node (layout-visible-children parent))
+                                   (or (not (frame-mapped-p frame)) (sheet-mapped-p node)))))
+      (return-from ensure-sheet-visible nil))
+    (flet ((reveal-axis (start extent origin available offset)
+             (cond ((>= (+ extent (* 2 margin)) available)
+                    (floor (+ offset (- start origin) (- margin))))
+                   ((< start (+ origin margin))
+                    (floor (+ offset (- start origin) (- margin))))
+                   ((> (+ start extent margin) (+ origin available))
+                    (ceiling (+ offset (- start origin) extent margin (- available))))
+                   (t offset))))
+      (loop for view = (sheet-viewport sheet) then (sheet-viewport view)
+            while view
+            do (multiple-value-bind (left top width height) (sheet-bounds sheet)
+                 (multiple-value-bind (x y w h) (inner-bounds view)
+                   (when (every #'plusp (list width height w h))
+                     (multiple-value-bind (old-x old-y) (scroll-position view)
+                       (set-scroll-position view
+                                            (reveal-axis left width x w old-x)
+                                            (reveal-axis top height y h old-y))
+                       (multiple-value-bind (new-x new-y) (scroll-position view)
+                         (unless (and (= old-x new-x) (= old-y new-y))
+                           (setf adjusted t)))))))))
+    adjusted))
+
+(defmethod handle-event ((view viewport) (event button-press-event))
+  (if (member (event-button event) '(4 5))
+      (multiple-value-bind (x y) (scroll-position view)
+        (let* ((child (sheet-child view))
+               (line (or (and child (line-scroll-amount child :vertical)) 16))
+               (delta (* (if (= (event-button event) 4) -1 1) 3 line)))
+          (set-scroll-position view x (+ y delta))
+          (/= y (nth-value 1 (scroll-position view)))))
+      (call-next-method)))
+
 (defmethod sheet-scrolls-horizontally-p
     ((sheet sheet))
   (let ((viewport (sheet-viewport sheet)))

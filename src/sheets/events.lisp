@@ -752,10 +752,31 @@
 
 ;/ Portable frame dispatch
 
-(defun focus-targets (sheet)
-  (if (and (sheet-handles-keyboard-p sheet) (sheet-tab-stop-p sheet))
-      (list sheet)
-      (mapcan #'focus-targets (coerce (layout-visible-children sheet) 'list))))
+(defgeneric focus-targets (sheet))
+(defmethod focus-targets ((sheet null)) nil)
+(defun displayed-focus-sheet-p (sheet)
+  (let ((frame (and sheet (sheet-frame sheet))))
+    (and frame
+         (loop for node = sheet then (sheet-parent node)
+               while node
+               always (let ((parent (sheet-parent node)))
+                        (and (not (sheet-withdrawn-p node))
+                             (not (sheet-destroyed-p node))
+                             (not (typep node 'menu-bar))
+                             (or (not (frame-mapped-p frame)) (sheet-mapped-p node))
+                             (or (not (typep node 'gadget)) (gadget-enabled-p node))
+                             (or (not parent) (find node (layout-visible-children parent)))))))))
+
+(defmethod focus-targets ((sheet sheet))
+  (let ((frame (sheet-frame sheet)))
+    (unless (or (sheet-withdrawn-p sheet) (sheet-destroyed-p sheet)
+                (and frame (frame-mapped-p frame) (not (sheet-mapped-p sheet)))
+                (and (typep sheet 'gadget) (not (gadget-enabled-p sheet)))
+                (typep sheet 'menu-bar))
+      (if (and (sheet-accepts-focus-p sheet) (sheet-handles-keyboard-p sheet)
+               (sheet-tab-stop-p sheet))
+          (list sheet)
+          (mapcan #'focus-targets (coerce (layout-visible-children sheet) 'list))))))
 
 (defun check-target (frame sheet)
   (when (and sheet (not (eq frame (sheet-frame sheet))))
@@ -770,10 +791,13 @@
 ;; The full frame focus transition, including FRAME-INPUT-FOCUS-CHANGED-EVENT,
 ;; is implemented in frames.lisp.
 
+(defgeneric focus-traversal-anchor (sheet))
+(defmethod focus-traversal-anchor (sheet) sheet)
+
 (defun move-focus (frame &key backwards)
   (let* ((targets (focus-targets (top-level-sheet frame)))
          (order (if backwards (reverse targets) targets))
-         (current (member (frame-input-focus frame) order)))
+         (current (member (focus-traversal-anchor (frame-input-focus frame)) order)))
     (setf (frame-input-focus frame) (or (second current) (first order)))))
 
 (defun capture-pointer (sheet)
@@ -815,11 +839,15 @@
 
 (defun distribute-frame-keyboard-event (frame event)
   (let* ((root (or (frame-layout frame) (top-level-sheet frame)))
-         (target (or (sheet-input-focus (or (frame-input-focus frame) root)) root)))
+         (focus (frame-input-focus frame))
+         (target (or (sheet-input-focus (if (displayed-focus-sheet-p focus) focus root)) root)))
     (deliver-frame-device-event frame target event)))
 
+(defvar *pointer-focus-change-p* nil)
+
 (defun distribute-frame-pointer-event (port frame event frame-live-p)
-  (let* ((pointer (or (event-pointer event) (port-pointer port)))
+  (let* ((*pointer-focus-change-p* t)
+         (pointer (or (event-pointer event) (port-pointer port)))
          (source (event-sheet event))
          (root (top-level-sheet frame))
          (old (pointer-sheet pointer))

@@ -386,7 +386,9 @@
 (defmethod get-default-background
     ((port port) (sheet sheet) &key background (default +default-background+))
   (or background
-      (default-background sheet)
+      (loop for ancestor = sheet then (sheet-parent ancestor)
+            while ancestor
+            thereis (default-background ancestor))
       (and (sheet-frame sheet) (default-background (sheet-frame sheet)))
       (port-default-background port sheet)        ; consult resources here...
       default))

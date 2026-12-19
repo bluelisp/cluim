@@ -171,6 +171,16 @@
       (unless (cffi:null-pointer-p surface)
         (barium.cairo:surface-destroy surface)))))
 
+(defmethod cluim::measure-gadget-text ((port barium-port) (gadget gadget) text
+                                      &key do-newlines do-tabs)
+  (call-with-new-image-surface
+   1 1
+   (lambda (surface)
+     (barium.cairo:with-context (context surface)
+       (text-size (make-instance 'barium-medium :context context :port port :sheet gadget
+                                 :default-text-style (get-default-text-style port gadget))
+                  text :do-newlines do-newlines :do-tabs do-tabs)))))
+
 (defun image-to-cairo-surface-data (image function)
   (multiple-value-bind (array colors transform) (decode-pattern image)
     (declare (ignore transform))         ; Drawing transforms are not PNG pixels.

@@ -11,6 +11,10 @@
    (frames :initform (make-hash-table :test #'eq) :reader frame-states)
    (windows :initform (make-hash-table :test #'eq) :reader window-frames)))
 
+(defclass frame-window (barium:window)
+  ((port :initarg :port :reader window-port)
+   (held-activation-keys :initform (make-hash-table) :reader held-activation-keys)))
+
 (defstruct window-state
   window closing-p
   menu-input-bound-p
@@ -20,6 +24,15 @@
 ;; The display, event loop and all native resources belong to the dynamic
 ;; extent of the outermost run-frame, on its calling thread only.
 (defvar *session* nil)
+(defvar *detectable-key-repeat-p* nil)
+
+(defun enable-detectable-key-repeat ()
+  ;; Text input still receives repeated presses. Buttons distinguish them
+  ;; from separate activations by the absence of synthetic key releases.
+  (cffi:with-foreign-object (supported :int)
+    (and (plusp (cffi:foreign-funcall "XkbSetDetectableAutoRepeat"
+                                    :pointer barium::*dpy* :int 1 :pointer supported :int))
+         (plusp (cffi:mem-ref supported :int)))))
 
 (defun check-session (port)
   (unless (eq *session* (port-session port))
@@ -60,6 +73,8 @@
    (local-coordinates-p :initarg :local-coordinates-p :initform nil
                         :reader cairo-local-coordinates-p)))
 
+(declaim (ftype function sheet-opaque-background-rgb))
+
 ;; Paint in canvas-local coordinates, not in frame or viewport coordinates.
 ;; Barium coalesces exposure and REDRAW requests by native widget; exposure
 ;; rectangles are not carried through its :DRAW signal. Repaint the full
@@ -69,7 +84,7 @@
     (let ((width (barium:get-width canvas))
           (height (barium:get-height canvas)))
       (barium:with-cairo (cr canvas)
-        (barium:set-source-rgb cr #xffffff)
+        (barium:set-source-rgb cr (sheet-opaque-background-rgb port sheet))
         (barium.cairo:paint cr)
         (paint-sheet sheet
                      (make-instance 'barium-medium :context cr :port port :sheet sheet
@@ -90,13 +105,73 @@
   (let ((view (sheet-viewport sheet)))
     (if view (gethash view (native-widgets port (sheet-frame sheet))) window)))
 
+(defun solid-background-components (ink)
+  (cond ((typep ink 'color) (color-rgb ink))
+        ((typep ink '(unsigned-byte 24))
+         (values (/ (ldb (byte 8 16) ink) 255)
+                 (/ (ldb (byte 8 8) ink) 255)
+                 (/ (ldb (byte 8 0) ink) 255) 1))
+        ((eq ink +foreground+) (solid-background-components +default-foreground+))
+        ((eq ink +background+) (solid-background-components +default-background+))
+        ((and (typep ink 'brush) (= (brush-mode ink) +boole-1+)
+              (not (or (brush-tile ink) (brush-stipple ink) (brush-fill-style ink))))
+         (solid-background-components (brush-foreground ink)))))
+
+(defun sheet-opaque-background-rgb (port sheet)
+  (multiple-value-bind (red green blue) (color-rgb +default-background+)
+    (flet ((layer (ink)
+             ;; X cannot represent a pattern, so keep the resolved solid below it.
+             (multiple-value-bind (r g b alpha) (solid-background-components ink)
+               (when alpha
+                 (let ((under (- 1 alpha)))
+                   (setf red (+ (* r alpha) (* red under))
+                         green (+ (* g alpha) (* green under))
+                         blue (+ (* b alpha) (* blue under))))))))
+      (layer (port-default-background port sheet))
+      (let ((frame (sheet-frame sheet)))
+        (when frame (layer (default-background frame))))
+      (dolist (ancestor (reverse (loop for node = sheet then (sheet-parent node)
+                                       while node collect node)))
+        (layer (default-background ancestor))))
+    (color-pixel (make-rgb-color red green blue))))
+
+(defun x-background-pixel (display rgb)
+  ;; Barium widgets use the default visual of screen zero. Packed RGB is a
+  ;; toolkit color, and only matches the X pixel on some TrueColor visuals.
+  (let ((visual (barium.xlib:default-visual display 0)))
+    (cffi:with-foreign-slots ((barium.xlib::class barium.xlib::red-mask
+                               barium.xlib::green-mask barium.xlib::blue-mask)
+                              visual (:struct barium.xlib::visual))
+      (if (= barium.xlib::class 4) ; X11 TrueColor
+          (flet ((component (mask shift)
+                   (let ((low-bit (logand mask (- mask))))
+                     (* low-bit (round (* (truncate mask low-bit)
+                                         (/ (ldb (byte 8 shift) rgb) 255)))))))
+            (logior (component barium.xlib::red-mask 16)
+                    (component barium.xlib::green-mask 8)
+                    (component barium.xlib::blue-mask 0)))
+          (cffi:foreign-funcall "XBlackPixel" :pointer display :int 0 :unsigned-long)))))
+
 (defmethod realize-sheet ((port barium-port) (view viewport) window)
   (let* ((parent (widget-parent port view window))
-         (background (barium::widget-background parent)))
+         (background (sheet-opaque-background-rgb port view)))
     ;; The viewport has no draw method of its own. Let X fill uncovered areas.
     (setf (gethash view (native-widgets port (sheet-frame view)))
           (make-instance 'barium:widget :parent parent
-                         :background background :backing-pixel background))))
+                         :background background
+                         :backing-pixel (x-background-pixel barium::*dpy* background)))))
+
+(defun update-viewport-background (port view widget)
+  (let ((background (sheet-opaque-background-rgb port view)))
+    (unless (eql background (barium:get-background widget))
+      (let ((display barium::*dpy*)
+            (window (barium:widget-xwin widget)))
+        (barium:set-background widget background)
+        (barium.xlib:set-window-background display window
+                                          (x-background-pixel display background))
+        ;; XClearWindow clips against native children and leaves mapping and
+        ;; input focus alone.
+        (cffi:foreign-funcall "XClearWindow" :pointer display :unsigned-long window :int)))))
 
 (defun realize-gadget-canvas (port sheet window)
   (multiple-value-bind (left top width height) (sheet-bounds sheet)
@@ -219,6 +294,8 @@
   (allocate-space (top-level-sheet frame) 0 0 width height)
   (setf (slot-value frame 'cluim::width) width
         (slot-value frame 'cluim::height) height)
+  (when (frame-input-focus frame)
+    (ensure-sheet-visible (frame-input-focus frame)))
   (sync-widget-tree port frame)
   (redraw-widget-tree port frame (top-level-sheet frame)))
 
@@ -336,7 +413,7 @@
          (geometry (cluim::frame-geometry frame))
          (width (or (aref geometry 2) (max 1 (nth-value 0 (compose-space layout)))))
          (height (or (aref geometry 3) (max 1 (nth-value 1 (compose-space layout)))))
-         (window (make-instance 'barium:window :title (or (frame-title frame) "")
+         (window (make-instance 'frame-window :port port :title (or (frame-title frame) "")
                                 :width width :height height
                                 :transient-for (native-window port (frame-owner frame))
                                 :modal-p (member (frame-mode frame) '(:modal :system-modal))
@@ -392,7 +469,8 @@
         (unwind-protect
              (barium:with-barium ()
                ;; Barium 0.4.3 leaves the loop and X atom caches global.
-               (let ((barium::*event-loop* (make-instance 'barium-base:event-loop))
+               (let ((*detectable-key-repeat-p* (enable-detectable-key-repeat))
+                     (barium::*event-loop* (make-instance 'barium-base:event-loop))
                      (barium::*atom-code-to-symbol-cache* (make-hash-table))
                      (barium::*atom-symbol-to-code-cache* (make-hash-table :test #'eq)))
                  (unwind-protect
@@ -430,6 +508,8 @@
     (labels ((visit (sheet)
                (let ((widget (gethash sheet widgets)))
                  (when widget
+                   (when (typep sheet 'viewport)
+                     (update-viewport-background port sheet widget))
                    (when (typep widget 'barium:label)
                      (unless (equal (barium:get-text widget) (gadget-label sheet))
                        (barium:set-text widget (gadget-label sheet))))
@@ -438,6 +518,21 @@
                    (barium:redraw widget)))
                (map nil #'visit (sheet-children sheet))))
       (visit root))))
+
+(defun repaint-background-subtree (frame root)
+  (let ((port (and frame (frame-port frame))))
+    (when (and root (typep port 'barium-port)
+               (window-frame port (native-window port frame)))
+      (check-session port)
+      (redraw-widget-tree port frame root))))
+
+(defmethod (setf default-background) :after (ink (sheet sheet))
+  (declare (ignore ink))
+  (repaint-background-subtree (sheet-frame sheet) sheet))
+
+(defmethod (setf default-background) :after (ink (frame cluim::basic-frame))
+  (declare (ignore ink))
+  (repaint-background-subtree frame (top-level-sheet frame)))
 
 (defmethod repaint-sheet ((port barium-port) sheet)
   (check-session port)

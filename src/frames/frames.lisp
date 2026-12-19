@@ -190,6 +190,7 @@
 
 (defclass basic-frame (frame)
   ((title :initarg :title :initform nil :reader frame-title)
+   (gadget-theme :initarg :gadget-theme :initform nil)
    (icon :initarg :icon :initform nil :reader frame-icon)
    (manager :initform nil :accessor frame-manager)
    (owner :initarg :owner :initform nil :accessor frame-owner)
@@ -429,6 +430,16 @@
 (defmethod default-foreground ((frame basic-frame))
   (let ((descriptor (%style-descriptor frame)))
     (and descriptor (default-foreground descriptor))))
+(defmethod gadget-theme ((frame basic-frame))
+  (or (slot-value frame 'gadget-theme) *default-gadget-theme*))
+
+(defmethod (setf gadget-theme) (theme (frame basic-frame))
+  (check-type theme (or null gadget-theme))
+  (setf (slot-value frame 'gadget-theme) theme)
+  (when (top-level-sheet frame)
+    (invalidate-space-requirements (top-level-sheet frame)))
+  theme)
+
 (defmethod default-background ((frame basic-frame))
   (let ((descriptor (%style-descriptor frame)))
     (and descriptor (default-background descriptor))))
@@ -551,6 +562,12 @@
 
 ;/ Input focus
 
+(defmethod (setf pointer-capture) :around (new (frame basic-frame))
+  (let ((old (pointer-capture frame)))
+    (prog1 (call-next-method)
+      (when (and old (not (eq old new)))
+        (cancel-gadget-interaction old)))))
+
 (defmethod frame-input-focus ((frame basic-frame)) (%input-focus frame))
 
 (defmethod (setf frame-input-focus) (new (frame basic-frame))
@@ -570,6 +587,8 @@
         (when (and port (frame-mapped-p frame))
           (distribute-event port (make-instance 'frame-input-focus-changed-event
                                                 :frame frame :old-focus old :new-focus new))))))
+  (when (and new (not *pointer-focus-change-p*) (eq new (frame-input-focus frame)))
+    (ensure-sheet-visible new))
   new)
 
 
@@ -1208,6 +1227,8 @@
   (check-type height (integer 1 *))
   (let ((layout (top-level-sheet frame)))
     (when layout (allocate-space layout 0 0 width height))
+    (when (frame-input-focus frame)
+      (ensure-sheet-visible (frame-input-focus frame)))
     (set-frame-size frame width height)
     (when layout (repaint layout)))
   frame)
@@ -1607,7 +1628,9 @@
           (bubble-frame-event frame target event)))))
 
 (defmethod dispatch-event ((frame simple-frame) (event keyboard-event))
-  (unless (event-sheet event) (setf (event-sheet event) (frame-input-focus frame)))
+  (unless (event-sheet event)
+    (let ((focus (frame-input-focus frame)))
+      (when (displayed-focus-sheet-p focus) (setf (event-sheet event) focus))))
   (call-next-method))
 
 (defmethod dispatch-event ((frame simple-frame) (event pointer-event))
@@ -1637,7 +1660,7 @@
            (execute-command-type command :server frame :invoker (event-sheet event))
            t)
           (command nil)                ; disabled accelerators are consumed once
-          ((member key '(:tab :iso-left-tab))
+          ((and (member key '(:tab :iso-left-tab)) (member state (list 0 +shift-key+)))
            (move-focus frame :backwards
                        (or (eq key :iso-left-tab) (logtest +shift-key+ state)))
            t)
@@ -1652,10 +1675,15 @@
 
 (defgeneric display-pointer-documentation (frame sheet string))
 (defmethod display-pointer-documentation ((frame frame) sheet string)
-  (let ((framem (or (frame-manager frame) (find-frame-manager))))
+  (let ((framem (or (frame-manager frame)
+                    (and (frame-port frame) (find-frame-manager :port (frame-port frame))))))
     (do-display-pointer-documentation framem frame sheet string)))
 
 (defgeneric do-display-pointer-documentation (framem frame sheet string))
+(defmethod do-display-pointer-documentation (framem (frame frame) (sheet label) string)
+  (declare (ignore framem frame))
+  (setf (gadget-label sheet) (or string "")))
+
 (defmethod do-display-pointer-documentation (framem (frame frame) sheet string)
   (let ((sheet (pointer-documentation-sheet framem frame sheet)))
     (when sheet

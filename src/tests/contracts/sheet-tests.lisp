@@ -50,6 +50,22 @@
 (defclass repaint-parent (multiple-child-mixin) ())
 (defclass repaint-medium (basic-medium) ())
 
+(defclass background-test-port (port) ())
+
+(defun test-inherited-background ()
+  (let* ((port (make-instance 'background-test-port))
+         (root (make-instance 'multiple-child-mixin :background +red+))
+         (middle (make-instance 'multiple-child-mixin :parent root))
+         (child (make-instance 'sheet :parent middle)))
+    (assert (eq +red+ (get-default-background port child)))
+    (setf (default-background middle) +blue+)
+    (assert (eq +blue+ (get-default-background port child)))
+    (setf (default-background child) +white+)
+    (assert (eq +white+ (get-default-background port child)))
+    (assert (eq +black+ (get-default-background port child :background +black+)))
+    (setf (default-background child) nil (default-background middle) nil)
+    (assert (eq +red+ (get-default-background port child)))))
+
 (defmethod draw-rectangle ((medium repaint-medium) left top right bottom &key color filled)
   (assert filled)
   (assert (eq +identity-transform+ (medium-transform medium)))
@@ -153,6 +169,7 @@
 
 (defun run-tests ()
   (test-lifecycle)
+  (test-inherited-background)
   (test-map-repaint)
   (test-geometry)
   (test-traversal)

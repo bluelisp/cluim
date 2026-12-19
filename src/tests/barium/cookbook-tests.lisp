@@ -310,7 +310,11 @@
 ;;; Dialog choices, cancellation, and wizard navigation
 
 (defun test-simple-dialogs ()
-  (let* ((frame (make-instance 'simple-dialogs-frame :title "Simple Dialog Examples"))
+  (let* ((directory (uiop:ensure-directory-pathname
+                     (uiop:run-program '("mktemp" "-d" "-t" "cluim-cookbook-picker.XXXXXXXX")
+                                       :output '(:string :stripped t))))
+         (frame (make-instance 'simple-dialogs-frame :title "Simple Dialog Examples"
+                               :picker-directory directory))
          (dialog nil)
          (phase :main)
          (completed nil))
@@ -480,8 +484,11 @@
                                            "Functional Objects" :return-p nil)
                             (cookbook-click (dialog-next-button opened) "Employment Record")
                             (cookbook-later #'wizard-second 1/2)))))))))
-      (start-frame frame :port (make-instance 'cluim.barium:barium-port :on-open #'opened))
-      (assert completed))))
+      (unwind-protect
+           (progn
+             (start-frame frame :port (make-instance 'cluim.barium:barium-port :on-open #'opened))
+             (assert completed))
+        (uiop:delete-directory-tree directory :validate t)))))
 
 
 ;;; Group boxes

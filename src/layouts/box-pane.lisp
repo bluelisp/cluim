@@ -286,7 +286,7 @@
         (box-pane-allocate-space
          box-pane sizes inner-height inner-width
          (lambda (child &key major minor)
-           (let ((space-req (pane-space-requirement child :width major :height minor)))
+           (let ((space-req (pane-space-requirement child :width minor :height major)))
              (multiple-value-bind (w w- w+ h h- h+)
                  (space-requirement-components child space-req)
                (values (constrain-size (or major h) h- h+)

@@ -15,7 +15,16 @@
 (defclass gadget-box-pane-mixin (collection-gadget)
   ((frame-manager :initarg :frame-manager :initform nil :reader frame-manager)
    (button-class :initarg :button-class :initform nil :reader gadget-box-button-class)
+   (orientation :initarg :orientation :initform :horizontal :reader gadget-orientation)
+   (appearance :initarg :appearance :initform :default :accessor gadget-appearance)
    (buttons :initform #() :accessor gadget-box-buttons)))
+
+(defmethod (setf gadget-appearance) :before (appearance (box gadget-box-pane-mixin))
+  (check-type appearance (member :default :compact)))
+
+(defmethod (setf gadget-appearance) :after (appearance (box gadget-box-pane-mixin))
+  (map nil (lambda (button) (setf (gadget-appearance button) appearance))
+       (gadget-box-buttons box)))
 
 (defgeneric button-class-for-gadget-box (box))
 (defgeneric button-gadget-box (gadget))
@@ -54,6 +63,7 @@
       (apply (if framem #'make-pane #'make-instance) button-class
              (list :selection-mode selection-mode
                    :button-style (and (push-button-like-p box) :push-button)
+                   :appearance (gadget-appearance box)
                    :enabled (gadget-enabled-p box)
                    :client box
                    :label label
@@ -107,7 +117,11 @@
                         (let ((pane-args (%remove-plist-keys
                                           initargs '(:layout-class :border :x :y))))
                           (apply (if framem #'make-pane #'make-instance) layout-class
-                                 :spacing (or spacing (button-box-spacing framem box))
+                                 :spacing (or spacing
+                                              (and (eq (gadget-appearance box) :compact)
+                                                   (push-button-like-p box)
+                                                   (typep box 'radio-box) 0)
+                                              (button-box-spacing framem box))
                                  :parent box
                                  pane-args)))
                        (t box)))
@@ -185,12 +199,16 @@
 (defgeneric find-button-box-buttons (box child))
 
 (defmethod initialize-instance :after ((box button-box-pane-mixin) &key child)
+  (check-type (gadget-appearance box) (member :default :compact))
+  (check-type (gadget-orientation box) (member :horizontal :vertical :none))
   (when child
     ; Reverse engineer the buttons from the sheet hierarchy
     ;--- One flaw is that we can't notice any new buttons that get added
     (let ((buttons (find-button-box-buttons box child)))
       (setf (gadget-box-buttons box) buttons)
-      (setf (%collection-items box) (map 'vector #'gadget-id buttons)))))
+      (setf (%collection-items box) (map 'vector #'gadget-id buttons))
+      (when (eq (gadget-appearance box) :compact)
+        (map nil (lambda (button) (setf (gadget-appearance button) :compact)) buttons)))))
 
 (defmethod find-button-box-buttons ((box button-box-pane-mixin) (child sheet))
   (let ((button-class (button-class-for-gadget-box box))
@@ -232,14 +250,19 @@
 
 (defmethod button-class-for-gadget-box ((box radio-box-pane)) 'radio-button)
 
-(defmethod do-execute-value-changed-callback ((button radio-button) (box radio-box-pane) id)
+(defmethod gadget-selection-setter :around (selection (box radio-box-pane) &key do-callback-p)
+  (let ((old (gadget-selection box)))
+    (prog1 (call-next-method selection box :do-callback-p nil)
+      (when (and do-callback-p (not (equalp old (gadget-selection box))))
+        (notify-gadget-value-changed box)))))
+
+(defmethod execute-value-changed-callback :before ((button radio-button) (box radio-box-pane) id)
   (declare (ignore id))
-  (gadget-selection-setter
-   (if (eq (gadget-value button) t)
-       (vector (gadget-box-button-index box button))
-       #())
-   box :do-callback-p t)
-  (call-next-method))
+  (let ((index (gadget-box-button-index box button)))
+    (when index
+      (gadget-selection-setter
+       (if (eq (gadget-value button) t) (vector index) #())
+       box :do-callback-p t))))
 
 (defmethod do-execute-activate-callback ((button radio-button) (box radio-box-pane) id)
   (declare (ignore id))

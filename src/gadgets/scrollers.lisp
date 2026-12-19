@@ -119,24 +119,24 @@
                            (border-type :sunken) foreground background)
   (with-frame-manager (manager)
     (flet ((make-bar (orientation)
-             (make-scroller-component 'scroll-bar manager :orientation orientation
-                                      :id orientation :client scroller
-                                      :foreground foreground :background background)))
+             (apply #'make-scroller-component 'scroll-bar manager :orientation orientation
+                    :id orientation :client scroller
+                    :foreground foreground :background background
+                    (if (eq orientation :vertical)
+                        (list :width 18 :min-width 18 :max-width 18 :height 120 :max-height +fill+)
+                        (list :height 18 :min-height 18 :max-height 18 :width 120 :max-width +fill+)))))
       (let* ((vertical-bar (and vertical-p (make-bar :vertical)))
              (horizontal-bar (and horizontal-p (make-bar :horizontal)))
              (target (if scroller (scroller-sheet scroller) sheet)))
         (when (typep target 'scrolling-sheet-mixin)
           (setf (sheet-horizontal-scroll-bar target) horizontal-bar
                 (sheet-vertical-scroll-bar target) vertical-bar))
-        (let ((layout (cond ((and horizontal-p vertical-p)
-                             (make-instance 'table-layout
-                                            :contents (vector (vector sheet vertical-bar)
-                                                              (vector horizontal-bar nil))))
-                            (vertical-p
-                             (make-instance 'row-layout :children (vector sheet vertical-bar)))
-                            (horizontal-p
-                             (make-instance 'column-layout :children (vector sheet horizontal-bar)))
-                            (t sheet))))
+        (let* ((body (if horizontal-p
+                         (make-instance 'column-layout :children (vector sheet horizontal-bar))
+                         sheet))
+               (layout (if vertical-p
+                           (make-instance 'row-layout :children (vector body vertical-bar))
+                           body)))
           (if border-type
               (with-border (:type border-type) layout)
               layout))))))

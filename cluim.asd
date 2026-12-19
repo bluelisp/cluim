@@ -74,11 +74,13 @@
                (:file "frames/frames")
                (:file "sheets/pointer")
                (:file "gadgets/button-box-panes")
+               (:file "gadgets/segmented-choice")
                (:file "gadgets/menus")
                (:file "gadgets/menu-panes")
                (:file "frames/embedded-frames")
                (:file "frames/command-tables")
                (:file "frames/dialogs")
+               (:file "gadgets/color-choice")
                (:file "frames/commands")
                (:file "frames/help")
                (:file "frames/standard-commands")
@@ -112,7 +114,7 @@
                "cluim/reversi" "cluim/scribble" "cluim/tetris" "cluim/tic-tac-toe")
   :serial t
   :pathname "src/examples/cookbook/"
-  :components ((:file "library") (:file "module") (:file "harness")
+  :components ((:file "library") (:file "module") (:file "inspector-demo") (:file "harness")
                (:file "simple-window") (:file "event-tracer")
                (:file "simple-dialogs") (:file "smooth-graphics")
                (:file "group-boxes") (:file "clipboard") (:file "scribble")

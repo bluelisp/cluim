@@ -132,3 +132,65 @@
     (start-frame frame :port (make-instance 'cluim.barium:barium-port :on-open #'opened :on-paint #'paint)))
   (assert painted)
   (format t "~&Native editor input and undo passed.~%"))
+
+(let* ((first (make-instance 'push-button :label "First"))
+       (choice (make-instance 'segmented-choice :items '("One" "Two") :test #'equal :value "Two"))
+       (last (make-instance 'text-field :value "" :tab-stop-p t))
+       (layout (make-instance 'column-layout :children (list first choice last)))
+       (menu (make-instance 'menu :label "Menu"
+                            :children (list (make-instance 'menu-button :label "Hidden action"))))
+       (frame (make-instance 'simple-frame :layout layout :title "CLUIM Native Tab"
+                             :menu-bar (make-instance 'menu-bar :children (list menu))))
+       (selected (aref (cluim::gadget-box-buttons choice) 1)))
+  (labels ((send-key (key)
+             (uiop:run-program (list "xdotool" "search" "--onlyvisible" "--name" "^CLUIM Native Tab$"
+                                     "windowfocus" "key" key)))
+           (opened (port frame)
+             (call-after-port-delay port 1/5
+               (lambda ()
+                 (assert (equal (list first selected last)
+                                (cluim::focus-targets (top-level-sheet frame))))
+                 (setf (frame-input-focus frame) first)
+                 (send-key "Tab")
+                 (call-after-port-delay port 1/5
+                   (lambda ()
+                     (assert (eq selected (frame-input-focus frame)))
+                     (send-key "Tab")
+                     (call-after-port-delay port 1/5
+                       (lambda ()
+                         (assert (eq last (frame-input-focus frame)))
+                         (send-key "Shift+Tab")
+                         (call-after-port-delay port 1/5
+                           (lambda ()
+                             (assert (eq selected (frame-input-focus frame)))
+                             (exit-frame frame)))))))))
+             (call-after-port-delay port 5 (lambda () (error "Native Tab test timed out.")))))
+    (start-frame frame :port (make-instance 'cluim.barium:barium-port :on-open #'opened
+                                            :focus-policy :click-to-select))))
+(format t "~&Native Tab and Shift-Tab passed.~%")
+
+(let* ((activations 0)
+       (button (make-instance 'push-button :label "Activate"
+                              :activate-callback (lambda (button)
+                                                   (declare (ignore button))
+                                                   (incf activations))))
+       (frame (make-instance 'simple-frame :layout button :input-focus button)))
+  (flet ((opened (port frame)
+           (let* ((window (cluim.barium::native-window port frame))
+                  (xid (write-to-string (barium:widget-xwin window))))
+             (call-after-port-delay port 1/5
+               (lambda ()
+                 (uiop:run-program (list "xdotool" "windowfocus" xid "keydown" "space"))
+                 (call-after-port-delay port 1
+                   (lambda ()
+                     (uiop:run-program '("xdotool" "keyup" "space"))
+                     (assert (= 1 activations))
+                     (uiop:run-program '("xdotool" "key" "space"))
+                     (call-after-port-delay port 1/5
+                       (lambda ()
+                         (assert (= 2 activations))
+                         (exit-frame frame))))))))
+           (call-after-port-delay port 5 (lambda () (error "Held key test timed out.")))))
+    (start-frame frame :port (make-instance 'cluim.barium:barium-port :on-open #'opened
+                                            :focus-policy :click-to-select)))
+  (format t "~&Native button held key and separate activation passed.~%"))

@@ -24,6 +24,10 @@
         (note-gadget-disabled (gadget-client gadget) gadget)))
   (repaint gadget))
 
+(defun gadget-effectively-enabled-p (gadget)
+  (loop for node = gadget then (sheet-parent node) while node
+        always (or (not (typep node 'gadget)) (gadget-enabled-p node))))
+
 ;/ Labels
 
 ; Abstract label
@@ -42,6 +46,21 @@
 (export '(labelling labeling label-pane gadget-label-size draw-gadget-label))
 
 (defgeneric gadget-label-size (gadget &key do-newlines do-tabs))
+
+(defgeneric measure-gadget-text (port gadget text &key do-newlines do-tabs))
+(defmethod measure-gadget-text (port gadget text &key do-newlines do-tabs)
+  (declare (ignore port gadget text do-newlines do-tabs))
+  (values nil nil))
+
+(defun gadget-text-size (gadget text &key do-newlines do-tabs)
+  (let* ((medium (sheet-medium gadget))
+         (frame (sheet-frame gadget)))
+    (multiple-value-bind (width height)
+        (if medium
+            (text-size medium text :do-newlines do-newlines :do-tabs do-tabs)
+            (measure-gadget-text (and frame (frame-port frame)) gadget text
+                                 :do-newlines do-newlines :do-tabs do-tabs))
+      (if width (values width height) (values (* 8 (length text)) 14)))))
 (defmethod gadget-label-size ((gadget labelled-gadget-mixin) &key do-newlines do-tabs)
   (let ((label (or (gadget-label gadget) "")))
     (cond ((typep label 'image) (values (image-width label) (image-height label)))
@@ -99,6 +118,80 @@
 
 ;/ Buttons
 
+(export '(make-gadget-theme gadget-theme gadget-theme-metric gadget-theme-color
+          gadget-appearance button-content-alignment resolve-gadget-icon))
+
+(defparameter *gadget-theme-metrics*
+  '(:padding-x 8 :padding-y 4 :min-width 28 :min-height 28 :icon-spacing 4
+    :corner-radius 4 :separator-width 1 :focus-width 2))
+(defparameter *gadget-theme-colors*
+  '(:surface #xf0f3f7 :foreground #x18212e :border #x808b99
+    :hover-surface #xe5ecf6 :pressed-surface #xdce7fb :selected-surface #xd4e3fb
+    :selected-indicator #x245bb4 :disabled-foreground #x75808f
+    :disabled-surface #xebedf0 :focus #x245bb4 :separator #x808b99))
+
+(defstruct (gadget-theme (:constructor %make-gadget-theme) (:conc-name %theme-))
+  (parent nil :read-only t)
+  (metrics nil :read-only t)
+  (colors nil :read-only t))
+
+(defvar *default-gadget-theme* (%make-gadget-theme))
+
+(defun make-gadget-theme (&key parent metrics colors)
+  "Create an immutable theme with copied metric and color property lists."
+  (check-type parent (or null gadget-theme))
+  (loop for node = parent then (%theme-parent node) while node
+        with seen = (make-hash-table :test #'eq)
+        do (when (gethash node seen) (error "Cyclic gadget theme parent chain."))
+           (setf (gethash node seen) t))
+  (flet ((validate (values defaults valid-p)
+           (loop for (key value) on values by #'cddr
+                 unless (and (getf defaults key) (funcall valid-p value))
+                   do (error "Invalid gadget theme entry ~S ~S." key value))))
+    (validate metrics *gadget-theme-metrics* (lambda (x) (and (realp x) (>= x 0))))
+    (validate colors *gadget-theme-colors*
+              (lambda (x) (typep x '(or ink (unsigned-byte 24))))))
+  (%make-gadget-theme :parent parent :metrics (copy-list metrics) :colors (copy-list colors)))
+
+(defun gadget-theme-metric (theme key)
+  "Read a logical dimension from THEME, its parent, or the built-in defaults."
+  (or (loop for node = theme then (%theme-parent node) while node
+            thereis (getf (%theme-metrics node) key))
+      (getf *gadget-theme-metrics* key)))
+
+(defun gadget-theme-color (theme key)
+  "Read an ink from THEME, its parent, or the built-in defaults."
+  (or (loop for node = theme then (%theme-parent node) while node
+            thereis (getf (%theme-colors node) key))
+      (getf *gadget-theme-colors* key)))
+
+(defgeneric gadget-theme (object)
+  (:documentation "Return the effective theme. Set to NIL to inherit."))
+(defgeneric (setf gadget-theme) (theme object))
+
+(defmethod gadget-theme ((sheet sheet))
+  (or (loop for node = sheet then (sheet-parent node) while node
+            thereis (slot-value node 'gadget-theme))
+      (let ((frame (sheet-frame sheet))) (and frame (gadget-theme frame)))
+      *default-gadget-theme*))
+
+(defmethod gadget-theme ((frame frame)) *default-gadget-theme*)
+(defmethod (setf gadget-theme) (theme (sheet sheet))
+  (check-type theme (or null gadget-theme))
+  (setf (slot-value sheet 'gadget-theme) theme)
+  (invalidate-space-requirements sheet)
+  theme)
+
+(defgeneric resolve-gadget-icon (icon logical-size scale state)
+  (:documentation "Resolve an icon designator to an image suitable for SCALE and STATE.
+An optional true second value says the image already represents the disabled state."))
+(defmethod resolve-gadget-icon ((icon image) logical-size scale state)
+  (declare (ignore logical-size scale state))
+  icon)
+(defmethod resolve-gadget-icon ((icon null) logical-size scale state)
+  (declare (ignore logical-size scale state))
+  nil)
+
 (defclass portable-gadget
     (basic-value-gadget changing-value-gadget-mixin action-gadget-mixin
      updatable-gadget-mixin key-press-gadget-mixin popup-menu-gadget-mixin)
@@ -107,7 +200,118 @@
 
 (defclass button
     (accelerator-mixin mnemonic-mixin gadget-command-mixin portable-gadget)
-  ((double-click-p :initform nil)))
+  ((double-click-p :initform nil)
+   (appearance :initarg :appearance :initform :default :accessor gadget-appearance)
+   (content-alignment :initarg :content-alignment :initform nil :accessor %button-content-alignment)
+   (explicit-width :initform nil)
+   (explicit-height :initform nil)
+   (icon :initarg :icon :initform nil :accessor button-icon)
+   (icon-spacing :initarg :icon-spacing :initform nil :accessor %button-icon-spacing)
+   (hover-p :initform nil))
+  (:default-initargs :width nil :height nil))
+
+(export '(button-icon button-icon-spacing))
+
+(defmethod initialize-instance :after ((button button) &key width height)
+  (check-type (gadget-appearance button) (member :default :compact))
+  (check-type (%button-content-alignment button) (member nil :left :center :right))
+  (check-type (%button-icon-spacing button) (or null (real 0)))
+  (setf (slot-value button 'explicit-width) width
+        (slot-value button 'explicit-height) height))
+
+(defun button-content-alignment (button)
+  (or (%button-content-alignment button)
+      (if (eq :compact (gadget-appearance button)) :center :left)))
+
+(defun (setf button-content-alignment) (value button)
+  (check-type value (member :left :center :right))
+  (setf (%button-content-alignment button) value)
+  (repaint button)
+  value)
+
+(defun button-icon-spacing (button)
+  (or (%button-icon-spacing button)
+      (gadget-theme-metric (gadget-theme button) :icon-spacing)))
+
+(defun (setf button-icon-spacing) (value button)
+  (check-type value (or null (real 0)))
+  (setf (%button-icon-spacing button) value)
+  (invalidate-space-requirements button)
+  value)
+
+(defmethod (setf gadget-appearance) :before (value (button button))
+  (check-type value (member :default :compact)))
+
+(defmethod (setf gadget-appearance) :after (value (button button))
+  (declare (ignore value))
+  (invalidate-space-requirements button))
+
+(defmethod (setf button-icon) :after (value (button button))
+  (declare (ignore value))
+  (invalidate-space-requirements button))
+
+(defmethod (setf gadget-label) :after (value (button button))
+  (declare (ignore value))
+  (invalidate-space-requirements button))
+
+(defun button-icon-scale (transform)
+  (multiple-value-bind (xx xy) (transform-distance transform 1 0)
+    (multiple-value-bind (yx yy) (transform-distance transform 0 1)
+      (max (sqrt (+ (* xx xx) (* xy xy))) (sqrt (+ (* yx yx) (* yy yy)))))))
+
+(defun button-image (button &optional (state :normal)
+                                     (scale (button-icon-scale (sheet-device-transform button))))
+  (resolve-gadget-icon (button-icon button) nil scale state))
+
+(defgeneric button-segment-position (button))
+(defmethod button-segment-position ((button button)) nil)
+
+(defun button-indicator-p (button)
+  (and (not (typep button 'push-button)) (not (button-segment-position button))))
+
+(defmethod gadget-label-size ((button button) &key do-newlines do-tabs)
+  (let* ((label (gadget-label button))
+         (has-label (and label (not (equal label ""))))
+         (icon (button-image button)))
+    (multiple-value-bind (width height)
+        (cond ((not has-label) (values 0 0))
+              ((typep label 'image) (values (image-width label) (image-height label)))
+              (t (multiple-value-bind (w h)
+                     (gadget-text-size button (princ-to-string label)
+                                       :do-newlines do-newlines :do-tabs do-tabs)
+                   (values (+ 2 (ceiling w)) (+ 2 (ceiling h))))))
+      (if icon
+          (values (+ (image-width icon) width (if has-label (button-icon-spacing button) 0))
+                  (max (image-height icon) height))
+          (values width height)))))
+
+(defmethod compose-space ((button button))
+  (let* ((theme (gadget-theme button))
+         (compact (eq (gadget-appearance button) :compact))
+         (focus (if compact (gadget-theme-metric theme :focus-width) 0))
+         (indicator (if (button-indicator-p button) 18 0)))
+    (multiple-value-bind (width height) (gadget-label-size button)
+      (values (or (slot-value button 'explicit-width)
+                  (ceiling (max (if compact (gadget-theme-metric theme :min-width) 100)
+                                (+ width indicator (* 2 (+ 1 focus (gadget-theme-metric theme :padding-x)))))))
+              (or (slot-value button 'explicit-height)
+                  (ceiling (max (if compact (gadget-theme-metric theme :min-height) 28)
+                                (+ height (* 2 (+ 1 focus (gadget-theme-metric theme :padding-y)))))))))))
+
+(defmethod do-compose-space ((button button) &key width height)
+  (declare (ignore width height))
+  (let ((requirement (call-next-method)))
+    (if (eq :compact (gadget-appearance button))
+        (multiple-value-bind (w min-w max-w h min-h max-h)
+            (space-requirement-components button requirement)
+          (let ((theme (gadget-theme button)))
+            (make-space-requirement
+             :width w :height h :max-width max-w :max-height max-h
+             :min-width (if (slot-value button 'min-width) min-w
+                            (min w (ceiling (gadget-theme-metric theme :min-width))))
+             :min-height (if (slot-value button 'min-height) min-h
+                             (min h (ceiling (gadget-theme-metric theme :min-height)))))))
+        requirement)))
 
 (defmethod (setf gadget-value) :after (value (gadget button))
   (declare (ignore value))
@@ -125,7 +329,7 @@
 
 (defmethod handle-button-gadget-click
     ((gadget button) &key (double-click-p nil))
-  (unless (gadget-enabled-p gadget)
+  (unless (and (gadget-effectively-enabled-p gadget) (not (gadget-read-only-p gadget)))
     (return-from handle-button-gadget-click nil))
   (ecase (gadget-selection-mode gadget)
     (:none
@@ -289,11 +493,14 @@
 
 ;;; Sliders deliver changing callbacks during a drag and commit on release.
 
-(export '(slider-tick-marks slider-decimal-places slider-min-label slider-max-label
+(export '(slider-value-formatter cancel-gadget-interaction slider-tick-marks slider-decimal-places slider-min-label slider-max-label
           progress-bar separator separator-pane draw-separator page basic-page))
 
 (defclass slider (range-gadget)
-  ((show-value-p :initarg :show-value-p :initform t :reader slider-show-value-p)
+  ((transaction-active-p :initform nil :accessor slider-transaction-active-p)
+   (appearance :initarg :appearance :initform :default :accessor gadget-appearance)
+   (value-formatter :initarg :value-formatter :initform nil :accessor slider-value-formatter)
+   (show-value-p :initarg :show-value-p :initform t :reader slider-show-value-p)
    (tick-marks :initarg :tick-marks :initform nil :reader slider-tick-marks)
    (decimal-places :initarg :decimal-places :initform nil :reader slider-decimal-places)
    (min-label :initarg :min-label :initform nil :reader slider-min-label)
@@ -301,6 +508,8 @@
 
 (defmethod initialize-instance :after ((slider slider) &key (decimal-places nil decimal-places-p))
   (declare (ignore decimal-places))
+  (check-type (gadget-appearance slider) (member :default :compact))
+  (check-type (slider-value-formatter slider) (or null function))
   (unless decimal-places-p
     (let ((range (- (range-max slider) (range-min slider))))
       (setf (slot-value slider 'decimal-places)
@@ -309,11 +518,57 @@
 (defmethod range-thumb-size ((gadget slider) length) (min 16 length))
 (defmethod range-track-click ((gadget slider) axis start size travel)
   (declare (ignore start))
-  (when (sheet-frame gadget)
-    (setf (slot-value gadget 'drag-start) (gadget-value gadget)
-          (slot-value gadget 'drag-offset) (floor size 2))
-    (capture-pointer gadget))
-  (set-range-position gadget (- axis (floor size 2)) travel (not (null (sheet-frame gadget)))))
+  (set-range-position gadget (- axis (floor size 2)) travel nil))
+
+(defgeneric cancel-gadget-interaction (gadget)
+  (:documentation "Cancel an active interaction, returning true when one was canceled."))
+(defmethod cancel-gadget-interaction (gadget)
+  (declare (ignore gadget))
+  nil)
+
+(defun finish-slider-transaction (slider)
+  (setf (slider-transaction-active-p slider) nil)
+  (release-pointer slider))
+
+(defmethod cancel-gadget-interaction ((slider slider))
+  (when (slider-transaction-active-p slider)
+    (let ((start (slot-value slider 'drag-start))
+          (preview (gadget-value slider)))
+      (finish-slider-transaction slider)
+      (unless (= start preview)
+        (setf (gadget-value slider) start)
+        (notify-gadget-value-changing slider)))
+    t))
+
+(defmethod (setf gadget-value) :around (value (slider slider))
+  (declare (ignore value))
+  ;; External refresh discards capture and installs the requested value
+  ;; silently, without first publishing a restoration preview.
+  (when (slider-transaction-active-p slider)
+    (finish-slider-transaction slider))
+  (call-next-method))
+
+(defmethod (setf gadget-value-formatter) :before (formatter (slider slider))
+  (check-type formatter (or null function)))
+
+(defmethod (setf gadget-value-formatter) :after (formatter (slider slider))
+  (declare (ignore formatter))
+  (invalidate-space-requirements slider))
+
+(defmethod (setf gadget-appearance) :before (appearance (slider slider))
+  (check-type appearance (member :default :compact)))
+
+(defmethod (setf gadget-appearance) :after (appearance (slider slider))
+  (declare (ignore appearance))
+  (invalidate-space-requirements slider))
+
+(defmethod (setf gadget-value-range) :before (range (slider slider))
+  (declare (ignore range))
+  (cancel-gadget-interaction slider))
+
+(defmethod (setf gadget-value-increment) :before (increment (slider slider))
+  (declare (ignore increment))
+  (cancel-gadget-interaction slider))
 
 ;/ Progress controls
 

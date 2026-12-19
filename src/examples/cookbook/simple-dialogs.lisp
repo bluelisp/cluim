@@ -215,6 +215,7 @@
   (values))
 
 (define-frame simple-dialogs-frame (simple-frame)
+  (picker-directory :initarg :picker-directory :initform nil :reader picker-directory)
   (:pane (examples frame)
     (make-instance 'list-control
                    :items (vector (vector "Yes or No?" #'test-yes-or-no?)
@@ -224,14 +225,17 @@
                                   (vector "Choose from Wizard" #'test-choose-from-wizard)
                                   (vector "Open File…"
                                           (lambda (frame)
-                                            (show-result frame (choose-file :owner frame))))
+                                            (show-result frame (choose-file :owner frame
+                                                                            :default (picker-directory frame)))))
                                   (vector "Save File…"
                                           (lambda (frame)
                                             (show-result frame (choose-file :owner frame
+                                                                            :default (picker-directory frame)
                                                                             :direction :output))))
                                   (vector "Choose Directory…"
                                           (lambda (frame)
-                                            (show-result frame (choose-directory :owner frame)))))
+                                            (show-result frame (choose-directory :owner frame
+                                                                                 :default (picker-directory frame))))))
                    :label-key (lambda (example) (aref example 0))
                    :value-key (lambda (example) (aref example 1))
                    :scroll-bars :none

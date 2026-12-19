@@ -14,6 +14,7 @@
 
 (defparameter *standalone-examples*
   (vector (vector #'cluim.graphing:run-bar-chart "Bar Chart")
+          (vector #'run-inspector-demo "Inspector")
           (vector #'cluim.interface-builder:start-interface-builder "Interface Builder")
           (vector #'cluim.life:life "Life")
           (vector #'cluim.pente:play-pente "Pente")

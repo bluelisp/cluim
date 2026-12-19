@@ -430,12 +430,13 @@
      &allow-other-keys))
 
 
-; Returns the color on normal exit, or #f on "cancel"
 (defun choose-color
     (&rest options
-     &key frame owner title documentation exit-boxes default)
+     &key frame owner title documentation exit-boxes default initial-color
+       (allow-transparent-p t))
+  "Open a modal color chooser. Return the color and T on acceptance, or NIL, NIL."
   (declare (dynamic-extent options))
-  (declare (ignore title documentation exit-boxes default))
+  (declare (ignore title documentation exit-boxes default initial-color allow-transparent-p))
   (multiple-value-bind (framem owner)
       (get-frame-manager-and-owner frame owner)
     (apply #'do-choose-color framem owner
@@ -443,7 +444,7 @@
 
 (defgeneric do-choose-color
     (framem owner
-     &key title documentation exit-boxes default
+     &key title documentation exit-boxes default initial-color allow-transparent-p
      &allow-other-keys))
 
 

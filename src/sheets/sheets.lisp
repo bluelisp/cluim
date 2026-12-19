@@ -725,14 +725,17 @@
   sheet)
 
 (defmethod note-child-removed ((sheet sheet) (child sheet))
-  (setf (sheet-layed-out-p sheet) nil)
-  (when (or (sheet-frame sheet) (sheet-attached-p sheet))
-    ; If we're going to degraft it, unmap it first
-    (setf (sheet-mapped-p child) nil)
-    ; If the sheet we're removing from was attached, detach the child
-    (degraft-sheet sheet child))
-  (setf (slot-value child 'parent) nil)
-  (invalidate-cached-transforms child)
+  (let ((frame (sheet-frame sheet)))
+    (setf (sheet-layed-out-p sheet) nil)
+    (when (or frame (sheet-attached-p sheet))
+      (setf (sheet-mapped-p child) nil)
+      (degraft-sheet sheet child))
+    (setf (slot-value child 'parent) nil)
+    (invalidate-cached-transforms child)
+    (when frame
+      (flet ((removed-p (target) (and target (sheet-ancestor-p target child))))
+        (when (removed-p (pointer-capture frame)) (setf (pointer-capture frame) nil))
+        (when (removed-p (frame-input-focus frame)) (setf (frame-input-focus frame) nil)))))
   (values))
 
 (defmethod degraft-sheet ((parent sheet) (sheet sheet))

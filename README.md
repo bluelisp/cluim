@@ -60,6 +60,139 @@ The gadget demo has Basic, Collections and Scrolling pages. It displays callback
 values as you use buttons, sliders, text fields, lists, tables, trees, tabs and
 scrollbars.
 
+Portable buttons accept an `:icon` image alongside their `:label`; an image
+can also be supplied as the label for an icon-only button. `:icon-spacing`
+sets the gap in pixels (default 4), and `button-icon` and
+`button-icon-spacing` can be updated after construction. Images are drawn at
+their natural size and clipped to the button; `gadget-label-size` reports the
+combined size. An icon-only button should still have meaningful application
+help text.
+
+Open **Inspector** in the **Examples** window to try compact buttons,
+segmented choice, color swatches, and a scrolling inspector. From the
+REPL, load `cluim/examples` and call `(cluim.examples:run-inspector-demo)`.
+Pass `:width 190 :height 185` to try a short, narrow window.
+
+```lisp
+(make-instance 'cluim:push-button
+               :appearance :compact
+               :icon my-image
+               :documentation "Reset appearance"
+               :activate-callback (lambda (button)
+                                    (declare (ignore button))
+                                    (reset-appearance)))
+
+(make-instance 'cluim:segmented-choice
+               :items '(:small :medium :large)
+               :value cluim:+gadget-mixed-value+
+               :orientation :horizontal
+               :value-changed-callback
+               (lambda (choice) (apply-size (cluim:gadget-value choice))))
+```
+
+Compact buttons center their content by default. Set
+`:content-alignment` to `:left`, `:center`, or `:right`, or change it with
+`button-content-alignment`. The `:default` appearance keeps left alignment.
+Explicit dimensions take precedence over measured content. To show help
+on hover and keyboard focus, pass a label from the frame layout as
+`:pointer-documentation` and give controls `:documentation` strings.
+This is in-window help.
+
+Install a theme with `:gadget-theme` on a sheet or frame, or replace it
+with `(setf (gadget-theme object) theme)`. A sheet inherits from its nearest
+ancestor with a theme, then its frame. A theme inherits missing keys from
+the optional `:parent` given to `make-gadget-theme`, then the defaults
+below. The constructor copies the `:metrics` and `:colors` property lists.
+Read through `gadget-theme-metric` and `gadget-theme-color`. Set the
+object's theme to `nil` to restore inheritance. An explicit button
+foreground and background supply the normal state colors.
+
+| Metric | Logical pixels |
+| --- | ---: |
+| `:padding-x`, `:padding-y` | 8, 4 |
+| `:min-width`, `:min-height` | 28, 28 |
+| `:icon-spacing`, `:corner-radius` | 4, 4 |
+| `:separator-width`, `:focus-width` | 1, 2 |
+
+| Theme color | Default RGB |
+| --- | --- |
+| `:surface`, `:foreground`, `:border` | `F0F3F7`, `18212E`, `808B99` |
+| `:hover-surface`, `:pressed-surface` | `E5ECF6`, `DCE7FB` |
+| `:selected-surface`, `:selected-indicator` | `D4E3FB`, `245BB4` |
+| `:disabled-foreground`, `:disabled-surface` | `75808F`, `EBEDF0` |
+| `:focus`, `:separator` | `245BB4`, `808B99` |
+
+Images retain their intrinsic size. An icon designator can specialize
+`resolve-gadget-icon` to choose an image for a scale and state. Buttons
+pass `nil` for the optional target logical size. A true second return
+value suppresses the built-in disabled mark when the image already
+represents that state. An explicit `:icon-spacing` overrides the theme.
+
+Segmented choices use the collection keys `:label-key`, `:value-key`
+and `:test`. Use `:icon-key` and `:documentation-key` to extract optional
+icons and descriptions. Tab enters the selected enabled segment or the
+first enabled segment. Left and Right navigate horizontal groups, while
+Up and Down navigate vertical groups. Home and End work in either
+orientation. For a compact radio box, use both `:appearance :compact`
+and `:button-style :push-button`. Existing radio and check boxes retain
+their default appearance. Set `segmented-choice-item-enabled-p` with
+the choice and an item value to disable a single segment.
+`+gadget-no-selection+` represents an empty
+selection even when `nil` is a legal item value. Both sentinels can be
+assigned silently with `setf`. Replacing items retains a matching value.
+
+`color-choice` accepts a `:colors` sequence of CLUIM colors and optional
+`:transparent`. It can display a current color outside the palette.
+`:allow-transparent-p` and `:allow-custom-p` default to true. Use the
+arrow keys to move within the palette and Space or Return to activate
+the focused swatch or Custom action. A user selection calls the changed
+callback once when the color changes. To open the same dialog directly:
+
+```lisp
+(multiple-value-bind (color accepted-p)
+    (cluim:choose-color :owner frame :initial-color cluim:+black+
+                        :allow-transparent-p t)
+  (when accepted-p (apply-color color)))
+```
+
+The dialog accepts `#RRGGBB` and `#RRGGBBAA` with alpha last. Hex entry
+quantizes to 8 bits per component. Alpha remains valid when
+`:allow-transparent-p` is false. Cancel and window close return two
+`nil` values. Any accepted color, including `:transparent`, returns
+true as its second value.
+
+```lisp
+(make-instance 'cluim:slider
+               :appearance :compact :label "Opacity" :value-range '(0 1) :increment 1/100
+               :value 3/4
+               :value-formatter (lambda (value) (format nil "~D%" (round (* 100 value))))
+               :value-changing-callback
+               (lambda (slider) (preview-opacity (cluim:gadget-value slider)))
+               :value-changed-callback
+               (lambda (slider) (commit-opacity (cluim:gadget-value slider))))
+```
+
+A thumb drag publishes each distinct normalized preview after updating
+the value. Release commits once if the value differs from the start.
+Escape and interaction loss restore the starting value and publish the
+restoration as a preview. Track clicks, wheel steps, and keyboard steps
+commit directly. A silent value assignment during a drag ends capture
+and installs the requested value without a preview or commit. Keep
+history in the client and record it in the commit callback.
+`cancel-gadget-interaction` returns true when it cancels an active
+interaction and can be called again safely.
+
+`ensure-sheet-visible` reveals a sheet through its containing viewports
+and returns true when an offset changed. Keyboard focus calls it with a
+2-pixel margin. Wheel input bubbles to a surrounding viewport when the
+control leaves it unhandled.
+
+Barium viewport backgrounds follow the nearest explicit sheet style,
+then the frame and port defaults. Translucent colors are composited over
+the underlying solid. Patterns use the underlying solid for the native
+background pixel. Barium uses the default screen's TrueColor masks, with
+an opaque black fallback on other visual classes.
+
 In Simple Window, use Help > About Example and File > Exit. Unimplemented
 menu items are disabled. The presentation demo selects the frontmost applicable
 record. Left-click an integer to increment it, or right-click and choose an
@@ -116,8 +249,8 @@ Interface Builder previews the current layout in a second window and generates
 a frame definition. Its class picker lists the gadgets available in the portable
 CLUIM system. Life offers the built-in pattern library.
 
-The native workflow check uses `xdotool` to open all eight demos from the
-**Examples** window and exercise them.
+The native workflow check uses `xdotool` to open the Inspector and the
+eight standalone demos from the **Examples** window and exercise them.
 
 ```sh
 BARIUM_DIR=/path/to/barium xvfb-run -a -n 217 -s '-screen 0 1280x900x24' \

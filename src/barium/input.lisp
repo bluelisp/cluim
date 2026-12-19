@@ -90,6 +90,12 @@
   (when (port-session port) (barium.xlib:ungrab-pointer barium::*dpy* 0))
   t)
 
+(defmethod ungrab-pointer :after ((port barium-port) (pointer pointer))
+  (let* ((sheet (pointer-grabbed-p pointer))
+         (frame (and sheet (sheet-frame sheet))))
+    (when (and frame (eq sheet (pointer-capture frame)))
+      (cancel-gadget-interaction sheet))))
+
 (defun native-modifiers (state)
   (logior (modifier-state state)
           (if (member :mod4 state) +super-key+ 0)
@@ -186,6 +192,37 @@
             (pointer-button-state pointer) 0)
       (update-pointer-cursor pointer))))
 
+(defmethod barium:on-event :around ((window frame-window) (event barium:key-press-event))
+  ;; Barium's KBD-ARBITER around method consumes Tab before window handlers.
+  ;; A CLUIM frame keeps focus in its sheet tree. Native popups and dialogs
+  ;; still have their own window classes and arbiters.
+  (let* ((port (window-port window))
+         (frame (window-frame port window))
+         (key (barium::key-press-event-keysym event))
+         (state (native-modifiers (barium::key-press-event-full-state event)))
+         (owned (and frame (frame-enabled-p frame) (not (barium::resolve-modal window))
+                     (null barium::*grabstack*))))
+    (cond ((and owned (member key '(:tab :iso-left-tab)) (member state (list 0 +shift-key+)))
+           (setf (port-modifier-state port) state)
+           (distribute-event port (make-instance 'key-press-event
+                                                :sheet (top-level-sheet frame)
+                                                :key-name key :modifier-state state))
+           t)
+          ((and owned *detectable-key-repeat-p* (zerop state)
+                (member (or (cdr (assoc key *ascii-keysym-map*)) key) '(:return :space :kp-enter))
+                (or (typep (frame-input-focus frame) 'button)
+                    (and (member key '(:return :kp-enter)) (frame-default-button frame))))
+           (let ((code (barium::key-press-event-keycode event))
+                 (held (held-activation-keys window)))
+             (unless (gethash code held)
+               (setf (gethash code held) t)
+               (call-next-method))))
+          (t (call-next-method)))))
+
+(defmethod barium:on-event :around ((window frame-window) (event barium:key-release-event))
+  (remhash (barium::key-release-event-keycode event) (held-activation-keys window))
+  (call-next-method))
+
 (defmethod realize-sheet :after ((port barium-port) (sheet sheet) window)
   (let ((frame (sheet-frame sheet)))
     (when (or (frame-cursor-override frame) (not (eq (sheet-cursor sheet) :default)))
@@ -208,5 +245,6 @@
                      (member mode '(:notify-normal :notify-while-grabbed))
                      (not (eq detail :notify-inferior)))
             (reset-frame-pointer port frame)
+            (clrhash (held-activation-keys window))
             (setf (port-modifier-state port) 0
-                  (frame-input-focus frame) nil (pointer-capture frame) nil)))))))
+                  (pointer-capture frame) nil)))))))

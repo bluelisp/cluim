@@ -35,6 +35,7 @@
    (cached-device-transform :initform nil)
    (port :initarg :port :initform nil)
    (style-descriptor :initarg :style-descriptor :initform nil)
+   (gadget-theme :initarg :gadget-theme :initform nil)
    (help-context :initarg :help-context :initform nil)
    (help-source :initarg :help-source :initform nil)
    (cursor :initarg :cursor :initform nil)
