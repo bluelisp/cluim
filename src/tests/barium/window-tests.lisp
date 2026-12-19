@@ -224,6 +224,97 @@
                           (write-to-string (floor (barium:get-height widget) 2))
                           "click" "1")))
 
+(defun visible-widget-pixel (widget x y)
+  ;; Read the screen at the widget's coordinates, including any occlusion.
+  (let* ((display barium::*dpy*)
+         (root barium::*root-window*)
+         (xid (barium:widget-xwin widget))
+         (geometry (barium.xlib:get-geometry display xid)))
+    (assert (and (<= 0 x) (< x (getf geometry :width))
+                 (<= 0 y) (< y (getf geometry :height))))
+    (let* ((point (barium.xlib:translate-coordinates display xid root x y))
+           (image (cffi:foreign-funcall "XGetImage" :pointer display :unsigned-long root
+                                       :int (getf point :x) :int (getf point :y)
+                                       :unsigned-int 1 :unsigned-int 1
+                                       :unsigned-long #xffffffff :int 2 :pointer))) ; ZPixmap
+      (assert (not (cffi:null-pointer-p image)))
+      (unwind-protect
+           (cffi:foreign-funcall "XGetPixel" :pointer image :int 0 :int 0 :unsigned-long)
+        (cffi:foreign-funcall "XDestroyImage" :pointer image :int)))))
+
+(defun test-viewport-background (observer)
+  (let* ((background #x284860)
+         (contrast #xf020b0)
+         (screen (barium.xlib:default-screen observer))
+         (cover (barium.xlib:create-window
+                 observer (barium.xlib:default-root-window observer) 0 0
+                 (barium.xlib:display-width observer screen)
+                 (barium.xlib:display-height observer screen)
+                 contrast 0 0 (barium.xlib:default-depth observer screen)
+                 (barium.xlib:default-visual observer screen)
+                 (barium.xlib:default-colormap observer screen) t nil))
+         (phase :initial-map)
+         (button (make-instance 'push-button :label "Inside" :width 80 :height 30
+                                :max-width 80 :max-height 30
+                                :activate-callback (lambda (gadget)
+                                                     (assert (eq phase :click))
+                                                     (setf phase :done)
+                                                     (exit-frame (sheet-frame gadget)))))
+         (view (make-instance 'viewport :child button))
+         (frame (make-instance 'simple-frame :layout (make-instance 'row-layout)
+                                :width 180 :height 110)))
+    (flet ((open-window (port owner)
+             (let* ((window (native-window port owner))
+                    (widgets (native-widgets port owner)))
+               ;; Give the parent a non-default background before realizing the viewport.
+               (barium:set-background window background)
+               (setf (frame-layout owner) view)
+               (let ((viewport (gethash view widgets))
+                     (control (gethash button widgets)))
+                 (assert (eq window (barium:widget-parent viewport)))
+                 (assert (eq viewport (barium:widget-parent control)))
+                 (call-after-port-delay
+                  port 5 (lambda () (error "Viewport background test timed out at ~S." phase)))
+                 (flet ((check-background (x y)
+                          (let ((pixel (visible-widget-pixel viewport x y)))
+                            (assert (= pixel background) ()
+                                    "Viewport pixel at (~D, ~D) during ~S was #x~6,'0X, expected #x~6,'0X."
+                                    x y phase pixel background))))
+                   (barium:with-event (window barium:map-notify-event ())
+                     (when (eq phase :initial-map)
+                       (check-background 100 80)
+                       (setf phase :re-exposure)
+                       (barium.xlib:raise-window observer cover)
+                       (barium.xlib:sync observer nil)
+                       (assert (= contrast (visible-widget-pixel viewport 100 80)))
+                       (barium.xlib:unmap-window observer cover)
+                       (barium.xlib:sync observer nil)
+                       (call-after-port-delay
+                        port 1/10
+                        (lambda ()
+                          (check-background 100 80)
+                          (assert (< (barium:get-height viewport) 140))
+                          (setf phase :resize)
+                          (barium:resize window 260 170)))))
+                   (barium:with-signal viewport :resized
+                     (when (and (eq phase :resize) (= (barium:get-height viewport) 170))
+                       (check-background 100 140)
+                       (setf phase :click)
+                       (call-after-port-delay
+                        port 1/10
+                        (lambda ()
+                          ;; The idle button paints a light face and a gray border.
+                          (assert (member (visible-widget-pixel control 4 4) '(#xf0f3f7 #x808b99)))
+                          (click-native-widget control))))))))))
+      (unwind-protect
+           (progn
+             (barium.xlib:map-window observer cover)
+             (barium.xlib:sync observer nil)
+             (start-frame frame :port (make-instance 'barium-port :on-open #'open-window))
+             (assert (eq phase :done)))
+        (barium.xlib:destroy-window observer cover)
+        (barium.xlib:sync observer nil)))))
+
 (defun test-file-choosers (directory)
   (let* ((input (merge-pathnames "readme.txt" directory))
          (output (merge-pathnames "new file.txt" directory))
@@ -353,6 +444,7 @@
   (test-windows)
   (test-live-widget-tree observer)
   (test-hidden-stack-widgets)
+  (test-viewport-background observer)
   (let ((directory (uiop:ensure-directory-pathname
                     (uiop:run-program '("mktemp" "-d" "-t" "cluim-picker.XXXXXXXX")
                                       :output '(:string :stripped t)))))
@@ -361,4 +453,4 @@
            (test-file-choosers directory)
            (test-standalone-file-chooser directory))
       (uiop:delete-directory-tree directory :validate t))))
-(format t "~&Barium window lifecycle, live tree and file chooser tests passed.~%")
+(format t "~&Barium window lifecycle, live tree, viewport background and file chooser tests passed.~%")

@@ -91,8 +91,12 @@
     (if view (gethash view (native-widgets port (sheet-frame sheet))) window)))
 
 (defmethod realize-sheet ((port barium-port) (view viewport) window)
-  (setf (gethash view (native-widgets port (sheet-frame view)))
-        (make-instance 'barium:widget :parent (widget-parent port view window))))
+  (let* ((parent (widget-parent port view window))
+         (background (barium::widget-background parent)))
+    ;; The viewport has no draw method of its own. Let X fill uncovered areas.
+    (setf (gethash view (native-widgets port (sheet-frame view)))
+          (make-instance 'barium:widget :parent parent
+                         :background background :backing-pixel background))))
 
 (defun realize-gadget-canvas (port sheet window)
   (multiple-value-bind (left top width height) (sheet-bounds sheet)
