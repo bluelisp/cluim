@@ -28,6 +28,7 @@
    ((nil :control :n) . :down) ((nil :control :p) . :up)
    ((nil :control :a) . :home) ((nil :control :e) . :end)
    ((nil :alt :f) . :forward-word) ((nil :alt :b) . :backward-word)
+   ((nil :alt :|(|) . :insert-parentheses) ((nil :alt :|)|) . :move-past-close)
    ((nil :control :alt :f) . :forward-list) ((nil :control :alt :b) . :backward-list)
    ((nil :control :alt :a) . :start-section) ((nil :control :alt :e) . :end-section)
    ((nil :control :alt :delete) . :delete-list)

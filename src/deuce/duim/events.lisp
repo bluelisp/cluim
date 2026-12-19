@@ -229,6 +229,8 @@
     (:start-definition "Move point to the start of the current definition.")
     (:send-and-close-mail "Send the current draft and close it after delivery succeeds.")
     (:quoted-insert "Insert the next key as a literal character.")
+    (:insert-parentheses "Insert a pair of parentheses and put point between them.")
+    (:move-past-close "Move past the closing delimiter of the enclosing list.")
     (:describe-key "Show the command for the next key or key sequence.")
     (otherwise (string-capitalize (substitute #\Space #\- (symbol-name command))))))
 
@@ -784,6 +786,15 @@
                                                             (:transpose-expressions #'move-over-expressions)))))
       (:transpose-lines
        (unless (buffer-read-only-p buffer) (editor-transpose-lines pane)))
+      (:insert-parentheses
+       (when (replace-editor-selection pane "()")
+         (decrement-bp! (editor-point pane))))
+      (:move-past-close
+       (editor-point-motion pane
+                            (lambda (point count)
+                              (declare (ignore count))
+                              (cluim.deuce::move-past-list-close point))
+                            1))
       (:newline (replace-editor-selection pane (string #\Newline)))
       (:insert-tab (replace-editor-selection pane
                                              (repeat-editor-text (string #\Tab) (or (first arguments) 1))))

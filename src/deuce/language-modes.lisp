@@ -203,6 +203,21 @@
   "Move POINT over COUNT atoms or balanced lists according to the buffer's list syntax."
   (move-over-source-tokens point count (buffer-list-tokens (bp-buffer point)) interval fixup t))
 
+(defun move-past-list-close (point)
+  "Move POINT past the closing delimiter of the innermost enclosing list."
+  (let* ((buffer (bp-buffer point))
+         (index (bp->char-index point))
+         (open (find-if (lambda (token)
+                          (let ((mate (syntax-token-mate token)))
+                            (and (eq (syntax-token-kind token) :open)
+                                 (< (syntax-token-start token) index)
+                                 mate
+                                 (<= index (syntax-token-start mate)))))
+                        (buffer-list-tokens buffer) :from-end t)))
+    (when open
+      (let ((end (char-index->bp buffer (syntax-token-end (syntax-token-mate open)))))
+        (move-bp! point (bp-line end) (bp-index end))))))
+
 (defun move-between-openers (point count tokens interval fixup)
   (check-type count integer)
   (unless (bp-within-interval-p point interval)
