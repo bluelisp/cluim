@@ -102,6 +102,15 @@
     (assert (equal '(5 -7 100 50) (bounds child))))
   (check-error (make-instance 'viewport)))
 
+(defun test-bordered-scroller-offset ()
+  (let* ((pane (make-instance 'drawing-pane :width 200 :height 150))
+         (scroller (make-instance 'scroller-pane :contents pane))
+         (viewport (scroller-sheet scroller)))
+    (dolist (origin '((13 29) (40 58)))
+      (destructuring-bind (left top) origin
+        (allocate-space scroller left top 180 140)
+        (assert (equal (list (+ left 2) (+ top 2) 158 118) (bounds viewport)))))))
+
 (defun test-invalidation ()
   (let* ((a (make-instance 'flexible)) (b (make-instance 'flexible))
          (row (make-instance 'row-layout :children (list a b)))
@@ -199,6 +208,7 @@
   (test-grid-allocation)
   (test-stack)
   (test-scroll)
+  (test-bordered-scroller-offset)
   (test-invalidation)
   (test-child-requirement-invalidation)
   (test-functional-box-requirement)

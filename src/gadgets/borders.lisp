@@ -35,8 +35,9 @@
   (let ((child (sheet-child pane))
         (inset (border-thickness pane)))
     (when (and child (not (sheet-withdrawn-p child)))
-      (allocate-space child inset inset (max 0 (- width (* 2 inset)))
-                                       (max 0 (- height (* 2 inset)))))))
+      (multiple-value-bind (x y) (sheet-to-window pane inset inset)
+        (allocate-space child x y (max 0 (- width (* 2 inset)))
+                                  (max 0 (- height (* 2 inset))))))))
 
 (defgeneric draw-border (pane medium type left top right bottom))
 (defmethod draw-border ((pane border) (medium medium) type left top right bottom)
