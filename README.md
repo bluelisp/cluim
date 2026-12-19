@@ -1,6 +1,7 @@
 # CLUIM: DUIM in Common Lisp
 
-CLUIM is a translation of DUIM (incl. Deuce) from Dylan to Common Lisp
+CLUIM is a translation of [DUIM](https://opendylan.org/hacker-guide/duim/index.html) (incl. Deuce)
+from Dylan to Common Lisp.
 
 ![CLUIM demo launcher and example windows, including Tetris, Scribble, and Life](demo.png)
 
@@ -23,10 +24,10 @@ runs portable tests, not the native checks below.
 
 ## Run the window
 
-Install Barium and its native dependencies as described in its README. If ASDF
-cannot discover the checkout, set `BARIUM_DIR` to the directory containing
-`barium.asd`. The launcher uses Quicklisp if loaded or installed under
-`~/quicklisp/`. Run from the repository root with an X11 display:
+Install [Barium](https://www.cliki.net/barium) and its native dependencies as described in its
+README. If ASDF cannot discover the checkout, set `BARIUM_DIR` to the directory containing
+`barium.asd`. The launcher uses Quicklisp if loaded or installed under `~/quicklisp/`. Run from the
+repository root with an X11 display:
 
 ```sh
 sbcl --script src/examples/cookbook/run-example.lisp
