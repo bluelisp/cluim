@@ -5,25 +5,7 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-library life
-  use common-dylan
-  use system
-  use duim
 
-  export life)
-
-
-(define-module life
-  use common-dylan
-  use simple-random            ; exported from common-dylan
-  use simple-profiling
-  use simple-format
-  use operating-system         ; exported from system
-  use threads
-
-  use duim
-  use duim-internals ,
-    :import (dylan-brace do-command-menu-gadgets)
-
-  export <life-frame> ,
-         life)
+(defpackage #:cluim.life
+  (:use #:cl #:cluim)
+  (:export #:life-frame #:life))

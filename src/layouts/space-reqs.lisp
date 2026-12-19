@@ -7,441 +7,332 @@
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
 ;/ Space requirements
 
-(define-protocol-class space-requirement <object>)
+(in-package #:cluim)
 
-(define-protocol <<space-requirement>>
-  function (space-requirement-width
-    sheet :: <abstract-sheet> space-req :: <space-requirement>)
- (=> width :: (false-or <integer>))
-  function (space-requirement-min-width
-    sheet :: <abstract-sheet> space-req :: <space-requirement>)
- (=> min-width :: (false-or <integer>))
-  function (space-requirement-max-width
-    sheet :: <abstract-sheet> space-req :: <space-requirement>)
- (=> max-width :: (false-or <integer>))
-  function (space-requirement-height
-    sheet :: <abstract-sheet> space-req :: <space-requirement>)
- (=> height :: (false-or <integer>))
-  function (space-requirement-min-height
-    sheet :: <abstract-sheet> space-req :: <space-requirement>)
- (=> min-height :: (false-or <integer>))
-  function (space-requirement-max-height
-    sheet :: <abstract-sheet> space-req :: <space-requirement>)
- (=> max-height :: (false-or <integer>))
-  function (space-requirement-components
-    sheet :: <abstract-sheet> space-req :: <space-requirement>)
- (=> width :: (false-or <integer>)
-     min-width :: (false-or <integer>)
-     max-width :: (false-or <integer>)
-     height :: (false-or <integer>)
-     min-height :: (false-or <integer>)
-     max-height :: (false-or <integer>)))
+(defclass space-requirement () ())
+(defun space-requirement-p (object) (typep object 'space-requirement))
+
+(defgeneric space-requirement-width (sheet space-req))
+(defgeneric space-requirement-min-width (sheet space-req))
+(defgeneric space-requirement-max-width (sheet space-req))
+(defgeneric space-requirement-height (sheet space-req))
+(defgeneric space-requirement-min-height (sheet space-req))
+(defgeneric space-requirement-max-height (sheet space-req))
+(defgeneric space-requirement-components (sheet space-req))
 
 ; This is the size we use for a "fill" component, the idea being that
 ; we should be able sum up at least 100 $fill's without overflowing
 ; into bignums (that is, fit into the 28 bits required by Dylan)
 ; 'floor(10 ^ floor(logn($maximum-integer, 10)) / 100)'
-(defconstant $fill 100000 (declare (dylan-type $fill <integer>)))
+(defconstant $fill 100000)
+(defconstant +fill+ $fill)
 
 
 ;/ Simple space requirement classes
 
-(defclass <null-space-requirement> (<space-requirement>) () (declare (dylan-modifiers sealed)))
+(defclass null-space-requirement (space-requirement)
+  ())
 
 (defmethod space-requirement-components
-    ((sheet <sheet>) (space-req <null-space-requirement>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (width <integer>)
-     (min-width <integer>)
-     (max-width <integer>)
-     (height <integer>)
-     (min-height <integer>)
-     (max-height <integer>)))
+    ((sheet sheet) (space-req null-space-requirement))
   (values 0 0 0 0 0 0))
 
 (defmethod space-requirement-width
-    ((sheet <sheet>) (sr <null-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (width <integer>)))
+    ((sheet sheet) (sr null-space-requirement))
   0)
 
 (defmethod space-requirement-min-width
-    ((sheet <sheet>) (sr <null-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (min-width <integer>)))
+    ((sheet sheet) (sr null-space-requirement))
   0)
 
 (defmethod space-requirement-max-width
-    ((sheet <sheet>) (sr <null-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (max-width <integer>)))
+    ((sheet sheet) (sr null-space-requirement))
   0)
 
 (defmethod space-requirement-height
-    ((sheet <sheet>) (sr <null-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (height <integer>)))
+    ((sheet sheet) (sr null-space-requirement))
   0)
 
 (defmethod space-requirement-min-height
-    ((sheet <sheet>) (sr <null-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (min-height <integer>)))
+    ((sheet sheet) (sr null-space-requirement))
   0)
 
 (defmethod space-requirement-max-height
-    ((sheet <sheet>) (sr <null-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (max-height <integer>)))
+    ((sheet sheet) (sr null-space-requirement))
   0)
 
-(defparameter $null-space-requirement (make <null-space-requirement>) (declare (dylan-type $null-space-requirement <null-space-requirement>)))
+(defparameter $null-space-requirement (make-instance 'null-space-requirement))
 
 
-(defclass <fixed-space-requirement> (<space-requirement>) ((dylan-slot
-  sealed constant slot %width :: false-or (<integer>) ,
-    :required-init-keyword :width) (dylan-slot
-  sealed constant slot %height :: false-or (<integer>) ,
-    :required-init-keyword :height)) (declare (dylan-modifiers sealed)))
+(defclass fixed-space-requirement (space-requirement)
+  ((width :initarg :width)
+   (height :initarg :height)))
 
 (defmethod space-requirement-components
-    ((sheet <sheet>) (space-req <fixed-space-requirement>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (width (false-or <integer>))
-     (min-width (false-or <integer>))
-     (max-width (false-or <integer>))
-     (height (false-or <integer>))
-     (min-height (false-or <integer>))
-     (max-height (false-or <integer>))))
-  (let ((width (%width space-req))))
-  (let ((height (%height space-req))))
-  (values width width width height height height))
+    ((sheet sheet) (space-req fixed-space-requirement))
+  (with-slots (width height) space-req
+    (values width width width height height height)))
 
 (defmethod space-requirement-width
-    ((sheet <sheet>) (sr <fixed-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (width (false-or <integer>))))
-  (%width sr))
+    ((sheet sheet) (sr fixed-space-requirement))
+  (slot-value sr 'width))
 
 (defmethod space-requirement-min-width
-    ((sheet <sheet>) (sr <fixed-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (min-width (false-or <integer>))))
-  (%width sr))
+    ((sheet sheet) (sr fixed-space-requirement))
+  (slot-value sr 'width))
 
 (defmethod space-requirement-max-width
-    ((sheet <sheet>) (sr <fixed-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (max-width (false-or <integer>))))
-  (%width sr))
+    ((sheet sheet) (sr fixed-space-requirement))
+  (slot-value sr 'width))
 
 (defmethod space-requirement-height
-    ((sheet <sheet>) (sr <fixed-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (height (false-or <integer>))))
-  (%height sr))
+    ((sheet sheet) (sr fixed-space-requirement))
+  (slot-value sr 'height))
 
 (defmethod space-requirement-min-height
-    ((sheet <sheet>) (sr <fixed-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (min-height (false-or <integer>))))
-  (%height sr))
+    ((sheet sheet) (sr fixed-space-requirement))
+  (slot-value sr 'height))
 
 (defmethod space-requirement-max-height
-    ((sheet <sheet>) (sr <fixed-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (max-height (false-or <integer>))))
-  (%height sr))
+    ((sheet sheet) (sr fixed-space-requirement))
+  (slot-value sr 'height))
 
 
-(defclass <unbounded-space-requirement> (<space-requirement>) ((dylan-slot
-  sealed constant slot %width :: false-or (<integer>) ,
-    :required-init-keyword :width) (dylan-slot
-  sealed constant slot %height :: false-or (<integer>) ,
-    :required-init-keyword :height)) (declare (dylan-modifiers sealed)))
+(defclass unbounded-space-requirement (space-requirement)
+  ((width :initarg :width)
+   (height :initarg :height)))
 
 (defmethod space-requirement-components
-    ((sheet <sheet>) (space-req <unbounded-space-requirement>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (width (false-or <integer>))
-     (min-width <integer>)
-     (max-width <integer>)
-     (height (false-or <integer>))
-     (min-height <integer>)
-     (max-height <integer>)))
-  (values (%width space-req) 0 $fill
-         (%height space-req) 0 $fill))
+    ((sheet sheet) (space-req unbounded-space-requirement))
+  (values (slot-value space-req 'width) 0 $fill
+         (slot-value space-req 'height) 0 $fill))
 
 (defmethod space-requirement-width
-    ((sheet <sheet>) (sr <unbounded-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (width (false-or <integer>))))
-  (%width sr))
+    ((sheet sheet) (sr unbounded-space-requirement))
+  (slot-value sr 'width))
 
 (defmethod space-requirement-min-width
-    ((sheet <sheet>) (sr <unbounded-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (min-width <integer>)))
+    ((sheet sheet) (sr unbounded-space-requirement))
   0)
 
 (defmethod space-requirement-max-width
-    ((sheet <sheet>) (sr <unbounded-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (max-width <integer>)))
+    ((sheet sheet) (sr unbounded-space-requirement))
   $fill)
 
 (defmethod space-requirement-height
-    ((sheet <sheet>) (sr <unbounded-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (height (false-or <integer>))))
-  (%height sr))
+    ((sheet sheet) (sr unbounded-space-requirement))
+  (slot-value sr 'height))
 
 (defmethod space-requirement-min-height
-    ((sheet <sheet>) (sr <unbounded-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (min-height <integer>)))
+    ((sheet sheet) (sr unbounded-space-requirement))
   0)
 
 (defmethod space-requirement-max-height
-    ((sheet <sheet>) (sr <unbounded-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (max-height <integer>)))
+    ((sheet sheet) (sr unbounded-space-requirement))
   $fill)
 
 
-(defclass <general-space-requirement> (<space-requirement>) ((dylan-slot
-  sealed constant slot %width :: false-or (<integer>) ,
-    :required-init-keyword :width) (dylan-slot
-  sealed constant slot %min-width :: false-or (<integer>) ,
-    :required-init-keyword :min-width) (dylan-slot
-  sealed constant slot %max-width :: false-or (<integer>) ,
-    :required-init-keyword :max-width) (dylan-slot
-  sealed constant slot %height :: false-or (<integer>) ,
-    :required-init-keyword :height) (dylan-slot
-  sealed constant slot %min-height :: false-or (<integer>) ,
-    :required-init-keyword :min-height) (dylan-slot
-  sealed constant slot %max-height :: false-or (<integer>) ,
-    :required-init-keyword :max-height)) (declare (dylan-modifiers sealed)))
+(defclass general-space-requirement (space-requirement)
+  ((width :initarg :width)
+   (min-width :initarg :min-width)
+   (max-width :initarg :max-width)
+   (height :initarg :height)
+   (min-height :initarg :min-height)
+   (max-height :initarg :max-height)))
 
 (defmethod space-requirement-components
-    ((sheet <sheet>) (space-req <general-space-requirement>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (width (false-or <integer>))
-     (min-width (false-or <integer>))
-     (max-width (false-or <integer>))
-     (height (false-or <integer>))
-     (min-height (false-or <integer>))
-     (max-height (false-or <integer>))))
-  (values (%width space-req) (%min-width space-req) (%max-width space-req)
-         (%height space-req) (%min-height space-req) (%max-height space-req)))
+    ((sheet sheet) (space-req general-space-requirement))
+  (values (slot-value space-req 'width) (slot-value space-req 'min-width) (slot-value space-req 'max-width)
+         (slot-value space-req 'height) (slot-value space-req 'min-height) (slot-value space-req 'max-height)))
 
 (defmethod space-requirement-width
-    ((sheet <sheet>) (sr <general-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (width (false-or <integer>))))
-  (%width sr))
+    ((sheet sheet) (sr general-space-requirement))
+  (slot-value sr 'width))
 
 (defmethod space-requirement-min-width
-    ((sheet <sheet>) (sr <general-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (min-width (false-or <integer>))))
-  (%min-width sr))
+    ((sheet sheet) (sr general-space-requirement))
+  (slot-value sr 'min-width))
 
 (defmethod space-requirement-max-width
-    ((sheet <sheet>) (sr <general-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (max-width (false-or <integer>))))
-  (%max-width sr))
+    ((sheet sheet) (sr general-space-requirement))
+  (slot-value sr 'max-width))
 
 (defmethod space-requirement-height
-    ((sheet <sheet>) (sr <general-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (height (false-or <integer>))))
-  (%height sr))
+    ((sheet sheet) (sr general-space-requirement))
+  (slot-value sr 'height))
 
 (defmethod space-requirement-min-height
-    ((sheet <sheet>) (sr <general-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (min-height (false-or <integer>))))
-  (%min-height sr))
+    ((sheet sheet) (sr general-space-requirement))
+  (slot-value sr 'min-height))
 
 (defmethod space-requirement-max-height
-    ((sheet <sheet>) (sr <general-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (max-height (false-or <integer>))))
-  (%max-height sr))
+    ((sheet sheet) (sr general-space-requirement))
+  (slot-value sr 'max-height))
 
 
 ;/ Complex space requirement classes
 
 ; A space requirement that allocates enough room to hold the given label
-(defclass <label-space-requirement> (<space-requirement>) ((dylan-slot
-  sealed constant slot %label :: type-union (<string> , <image>) ,
-    :required-init-keyword :label) (dylan-slot
-  sealed constant slot %min-width :: false-or (<integer>) = nil ,
-    :init-keyword :min-width) (dylan-slot
-  sealed constant slot %max-width :: false-or (<integer>) = nil ,
-    :init-keyword :max-width) (dylan-slot
-  sealed constant slot %min-height :: false-or (<integer>) = nil ,
-    :init-keyword :min-height) (dylan-slot
-  sealed constant slot %max-height :: false-or (<integer>) = nil ,
-    :init-keyword :max-height)) (declare (dylan-modifiers sealed)))
+(defclass label-space-requirement (space-requirement)
+  ((label :initarg :label)
+   (metrics :initarg :metrics :initform nil)
+   (min-width :initarg :min-width :initform nil)
+   (max-width :initarg :max-width :initform nil)
+   (min-height :initarg :min-height :initform nil)
+   (max-height :initarg :max-height :initform nil)))
 
 (defmethod space-requirement-components
-    ((sheet <sheet>) (space-req <label-space-requirement>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (width <integer>)
-     (min-width <integer>)
-     (max-width <integer>)
-     (height <integer>)
-     (min-height <integer>)
-     (max-height <integer>)))
-  (multiple-value-bind (width height) (space-requirement-label-size sheet space-req))
-  (values width (or (%min-width space-req) width) (or (%max-width space-req) width)
-         height (or (%min-height space-req) height) (or (%max-height space-req) height)))
+    ((sheet sheet) (space-req label-space-requirement))
+  (multiple-value-bind (width height) (space-requirement-label-size sheet space-req)
+    (with-slots (min-width max-width min-height max-height) space-req
+      (values width (or min-width width) (or max-width width)
+              height (or min-height height) (or max-height height)))))
 
 (defmethod space-requirement-label-size
-    ((sheet <sheet>) (sr <label-space-requirement>))
- (declare (dylan-results (width <integer>) (height <integer>)))
-  (let ((label (%label sr))))
-  (dylan-select label by instance?
-    <string> =>
-      (let ((_port (port sheet))))
-      (let ((text-style (get-default-text-style _port sheet))))
-      (funcall ; Use the computed width of the label, but the height of the font
-      ; Add a few pixels in each direction to keep the label from being squeezed
-      values (+ (ceiling (text-size _port label        ;--- what about tabs and newlines?
-                               :text-style text-style)) 2)
-             (+ (ceiling (font-height text-style _port)) 2))
-    <image> =>
-      (values (image-width label) (image-height label))))
+    ((sheet sheet) (sr label-space-requirement))
+  (with-slots (label metrics) sr
+    (etypecase label
+      (string
+       ; Use the computed width of the label, but the height of the font
+       ; Add a few pixels in each direction to keep the label from being squeezed
+       (if metrics
+           ;; An explicit measurement medium can supply both dimensions without a port.
+           (multiple-value-bind (width height) (text-size metrics label)
+             (values (+ (ceiling width) 2) (+ (ceiling height) 2)))
+           (let* ((port (port sheet))
+                  (text-style (get-default-text-style port sheet)))
+             (values (+ (ceiling (text-size port label :text-style text-style)) 2)
+                     ;--- what about tabs and newlines?
+                     (+ (ceiling (font-height text-style port)) 2)))))
+      (image (values (image-width label) (image-height label))))))
 
 (defmethod space-requirement-width
-    ((sheet <sheet>) (sr <label-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (width <integer>)))
-  (multiple-value-bind (width height) (space-requirement-label-size sheet sr))
-  (ignore height)
-  width)
+    ((sheet sheet) (sr label-space-requirement))
+  (nth-value 0 (space-requirement-label-size sheet sr)))
 
 (defmethod space-requirement-min-width
-    ((sheet <sheet>) (sr <label-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (min-width <integer>)))
-  (or (%min-width sr)
-  (progn
-      (multiple-value-bind (width height) (space-requirement-label-size sheet sr))
-      (ignore height)
-      width)))
+    ((sheet sheet) (sr label-space-requirement))
+  (or (slot-value sr 'min-width) (space-requirement-width sheet sr)))
 
 (defmethod space-requirement-max-width
-    ((sheet <sheet>) (sr <label-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (max-width <integer>)))
-  (or (%max-width sr)
-  (progn
-      (multiple-value-bind (width height) (space-requirement-label-size sheet sr))
-      (ignore height)
-      width)))
+    ((sheet sheet) (sr label-space-requirement))
+  (or (slot-value sr 'max-width) (space-requirement-width sheet sr)))
 
 (defmethod space-requirement-height
-    ((sheet <sheet>) (sr <label-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (height <integer>)))
-  (multiple-value-bind (width height) (space-requirement-label-size sheet sr))
-  (ignore width)
-  height)
+    ((sheet sheet) (sr label-space-requirement))
+  (nth-value 1 (space-requirement-label-size sheet sr)))
 
 (defmethod space-requirement-min-height
-    ((sheet <sheet>) (sr <label-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (min-height <integer>)))
-  (or (%min-height sr)
-  (progn
-      (multiple-value-bind (width height) (space-requirement-label-size sheet sr))
-      (ignore width)
-      height)))
+    ((sheet sheet) (sr label-space-requirement))
+  (or (slot-value sr 'min-height) (space-requirement-height sheet sr)))
 
 (defmethod space-requirement-max-height
-    ((sheet <sheet>) (sr <label-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (max-height <integer>)))
-  (or (%max-height sr)
-  (progn
-      (multiple-value-bind (width height) (space-requirement-label-size sheet sr))
-      (ignore width)
-      height)))
+    ((sheet sheet) (sr label-space-requirement))
+  (or (slot-value sr 'max-height) (space-requirement-height sheet sr)))
 
 
 ; A space requirement that calls a function to get the requirements
 ;--- Maybe we should have a "one-shot" functional space requirement
 ;--- that only computes its value once and caches the result?
-(defclass <functional-space-requirement> (<space-requirement>) ((dylan-slot
-  sealed constant slot %function :: <function> ,
-    :required-init-keyword :function)) (declare (dylan-modifiers sealed)))
+(defclass functional-space-requirement (space-requirement)
+  ((function :initarg :function)))
 
 (defmethod space-requirement-components
-    ((sheet <sheet>) (space-req <functional-space-requirement>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (width <integer>)
-     (min-width <integer>)
-     (max-width <integer>)
-     (height <integer>)
-     (min-height <integer>)
-     (max-height <integer>)))
-  (%function space-req sheet))
+    ((sheet sheet) (space-req functional-space-requirement))
+  (funcall (slot-value space-req 'function) sheet))
 
 (defmethod space-requirement-width
-    ((sheet <sheet>) (sr <functional-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (width <integer>)))
-  (multiple-value-bind (w w- w+ h h- h+) (%function sr sheet))
-  (ignore w- w+ h h- h+)
-  w)
+    ((sheet sheet) (sr functional-space-requirement))
+  (nth-value 0 (space-requirement-components sheet sr)))
 
 (defmethod space-requirement-min-width
-    ((sheet <sheet>) (sr <functional-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (min-width <integer>)))
-  (multiple-value-bind (w w- w+ h h- h+) (%function sr sheet))
-  (ignore w w+ h h- h+)
-  w-)
+    ((sheet sheet) (sr functional-space-requirement))
+  (nth-value 1 (space-requirement-components sheet sr)))
 
 (defmethod space-requirement-max-width
-    ((sheet <sheet>) (sr <functional-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (max-width <integer>)))
-  (multiple-value-bind (w w- w+ h h- h+) (%function sr sheet))
-  (ignore w w- h h- h+)
-  w+)
+    ((sheet sheet) (sr functional-space-requirement))
+  (nth-value 2 (space-requirement-components sheet sr)))
 
 (defmethod space-requirement-height
-    ((sheet <sheet>) (sr <functional-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (height <integer>)))
-  (multiple-value-bind (w w- w+ h h- h+) (%function sr sheet))
-  (ignore w w- w+ h- h+)
-  h)
+    ((sheet sheet) (sr functional-space-requirement))
+  (nth-value 3 (space-requirement-components sheet sr)))
 
 (defmethod space-requirement-min-height
-    ((sheet <sheet>) (sr <functional-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (min-height <integer>)))
-  (multiple-value-bind (w w- w+ h h- h+) (%function sr sheet))
-  (ignore w w- w+ h h+)
-  h-)
+    ((sheet sheet) (sr functional-space-requirement))
+  (nth-value 4 (space-requirement-components sheet sr)))
 
 (defmethod space-requirement-max-height
-    ((sheet <sheet>) (sr <functional-space-requirement>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (max-height <integer>)))
-  (multiple-value-bind (w w- w+ h h- h+) (%function sr sheet))
-  (ignore w w- w+ h h-)
-  h+)
+    ((sheet sheet) (sr functional-space-requirement))
+  (nth-value 5 (space-requirement-components sheet sr)))
 
 
 ;/ Space requirement constructors
 
-(defmethod make
-    ((class (eql <space-requirement>))
-     &rest initargs
-     &key label function
+(defun make-space-requirement
+    (&rest initargs &key label function metrics
           (width 0) (min-width width) (max-width width)
-          (height 0) (min-height height) (max-height height)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (space-req <space-requirement>)))
-  (dylan-case
-    label =>
-      (apply make <label-space-requirement>
-            :label label initargs)
-    function =>
-      (apply make <functional-space-requirement>
-            :function function initargs)
-    (and (and (and (eq width min-width)
-    (eq width max-width))
-    (eq height min-height))
-    (eq height max-height)) =>
-      ; Compare with '==' to avoid blowout if width or height is #"compute"
-      (cond ((and (eq width 0) (eq height 0))
-        $null-space-requirement)
-      (t
-        (make <fixed-space-requirement>
-             :width width :height height)))
-    (and (and (and (eq min-width 0)
-    (>= max-width $fill))
-    (eq min-height 0))
-    (>= max-height $fill)) =>
-      (make <unbounded-space-requirement>
-           :width width :height height)
-    otherwise =>
-      (make <general-space-requirement>
-           :width width :min-width min-width :max-width max-width
-           :height height :min-height min-height :max-height max-height)))
+          (height 0) (min-height height) (max-height height))
+  (declare (ignore metrics))
+  (cond
+    (label
+     (apply #'make-instance 'label-space-requirement :allow-other-keys t initargs))
+    (function
+     (make-instance 'functional-space-requirement :function function))
+    ((and (eql width min-width) (eql width max-width)
+          (eql height min-height) (eql height max-height))
+     ; Compare with '==' to avoid blowout if width or height is #"compute"
+     (if (and (eql width 0) (eql height 0))
+         $null-space-requirement
+         (make-instance 'fixed-space-requirement
+                        :width width :height height)))
+    ((and (eql min-width 0) max-width (>= max-width $fill)
+          (eql min-height 0) max-height (>= max-height $fill))
+     (make-instance 'unbounded-space-requirement
+                    :width width :height height))
+    (t
+     (make-instance 'general-space-requirement
+                    :width width :min-width min-width :max-width max-width
+                    :height height :min-height min-height :max-height max-height))))
 
 ; Seal the constructors and initializers for all space requirements
-(define-domain make sealed subclass (<space-requirement>))
-(define-domain initialize sealed <space-requirement>)
+;; CL has no portable sealing. Route construction through the same factory.
+(defmethod make-instance ((class (eql 'space-requirement)) &rest initargs)
+  (apply #'make-space-requirement initargs))
+
+;; Compiled calls may resolve the class name to its class object.
+(defmethod make-instance ((class (eql (find-class 'space-requirement))) &rest initargs)
+  (apply #'make-space-requirement initargs))
 
 
 ;/ Space requirements arithmetic
 
 (defmethod space-requirement-combine
-    ((sheet <sheet>) (function <function>)
-     (sr1 <space-requirement>) (sr2 <space-requirement>))
- (declare (dylan-results (space-req <space-requirement>)))
-  (multiple-value-bind (w1 w1- w1+ h1 h1- h1+) (space-requirement-components sheet sr1))
-  (multiple-value-bind (w2 w2- w2+ h2 h2- h2+) (space-requirement-components sheet sr2))
-  (make <space-requirement>
-       :width (function w1 w2)
-       :min-width (function w1- w2-)
-       :max-width (function w1+ w2+)
-       :height (function h1 h2)
-       :min-height (function h1- h2-)
-       :max-height (function h1+ h2+)))
+    ((sheet sheet) function (sr1 space-requirement) (sr2 space-requirement))
+  (multiple-value-bind (w1 w1- w1+ h1 h1- h1+) (space-requirement-components sheet sr1)
+    (multiple-value-bind (w2 w2- w2+ h2 h2- h2+) (space-requirement-components sheet sr2)
+      (make-space-requirement
+       :width (funcall function w1 w2)
+       :min-width (funcall function w1- w2-)
+       :max-width (funcall function w1+ w2+)
+       :height (funcall function h1 h2)
+       :min-height (funcall function h1- h2-)
+       :max-height (funcall function h1+ h2+)))))
 
 ; Add two space requirements
-(defun space-requirement+*
-    ((sheet <sheet>) (sr1 <space-requirement>) (sr2 <space-requirement>)) (declare (dylan-modifiers inline))
- (declare (dylan-results (space-req <space-requirement>)))
-  (space-requirement-combine sheet + sr1 sr2))
+(declaim (inline space-requirement+*))
+(defun space-requirement+* (sheet sr1 sr2)
+  (space-requirement-combine sheet #'+ sr1 sr2))
 
 ; The "spread" version of the above...
 (defmethod space-requirement+
-    ((sheet <sheet>) (space-req <space-requirement>)
-     &key (width <integer> 0)
-               (min-width <integer> width)
-          (max-width <integer> width)
-          (height <integer> 0)
-          (min-height <integer> height)
-          (max-height <integer> height))
- (declare (dylan-results (space-req <space-requirement>)))
-  (multiple-value-bind ((w <integer>) (w- <integer>) (w+ <integer>)
-       (h <integer>) (h- <integer>) (h+ <integer>)) (space-requirement-components sheet space-req))
-  (make <space-requirement>
-       :width (+ w width)
-       :min-width (+ w- min-width)
-       :max-width (+ w+ max-width)
-       :height (+ h height)
-       :min-height (+ h- min-height)
-       :max-height (+ h+ max-height)))
+    ((sheet sheet) (space-req space-requirement)
+     &key (width 0) (min-width width) (max-width width)
+          (height 0) (min-height height) (max-height height))
+  (multiple-value-bind (w w- w+ h h- h+) (space-requirement-components sheet space-req)
+    (make-space-requirement
+     :width (+ w width)
+     :min-width (+ w- min-width)
+     :max-width (+ w+ max-width)
+     :height (+ h height)
+     :min-height (+ h- min-height)
+     :max-height (+ h+ max-height))))

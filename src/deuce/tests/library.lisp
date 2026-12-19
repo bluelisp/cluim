@@ -5,25 +5,7 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-library deuce-test-suite
-  use common-dylan
-  use deuce
 
-  use io
-  use testworks
-
-  export deuce-test-suite)
-
-(define-module deuce-test-suite
-  use common-dylan ,
-    :exclude (dylan-brace position position-if)
-  use format
-  use threads
-  use deuce-internals
-
-  use streams ,
-    :rename (dylan-brace (=> <buffer> streams/<buffer>)
-              (=> read-character streams/read-character))
-  use testworks
-
-  export deuce-test-suite)
+(defpackage #:cluim.deuce-tests
+  (:use #:cl #:cluim.deuce)
+  (:export #:run-tests))

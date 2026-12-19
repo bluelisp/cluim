@@ -7,29 +7,36 @@
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
 ;/ Basic protocol classes
 
+(in-package #:cluim)
+
+(export '(region region-set point path area transform bounding-box))
+
 
 ;/ Regions
 
-(define-protocol-class region <object>)
+(defclass region () ())
 
-(define-protocol-class region-set <region>)
+(defclass region-set (region) ())
 
 
 ;/ Points, paths, and areas
 
-(define-protocol-class point <region>)
+(defclass point (region) ())
 
-(define-protocol-class path <region>)
+(defclass path (region) ())
 
-(define-protocol-class area <region>)
+(defclass area (region) ())
 
 
 ;/ Transforms
 
-(define-protocol-class transform <object>)
+(defclass transform () ()
+  (:documentation "Affine transformation. Subclasses need only implement TRANSFORM-COMPONENTS."))
 
 
 ;/ Bounding boxes
 
 ; Note well that bounding boxes are not the same thing as rectangles!
-(define-protocol-class bounding-box <region>)
+(defclass box-region (region) ())
+
+(defclass bounding-box (box-region) ())

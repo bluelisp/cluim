@@ -5,32 +5,26 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+(in-package #:cluim)
+
 ;/ Style descriptors
 
-(defgeneric default-foreground
-    (object) (declare (dylan-modifiers open))) (=> ink :: (false-or <ink>))
-(defgeneric default-foreground-setter
-    ((ink (false-or <ink>)) object) (declare (dylan-modifiers open))) (=> ink :: (false-or <ink>))
+(defgeneric default-foreground (object))
+(defgeneric (setf default-foreground) (ink object))
 
-(defgeneric default-background
-    (object) (declare (dylan-modifiers open))) (=> ink :: (false-or <ink>))
-(defgeneric default-background-setter
-    ((ink (false-or <ink>)) object) (declare (dylan-modifiers open))) (=> ink :: (false-or <ink>))
+(defgeneric default-background (object))
+(defgeneric (setf default-background) (ink object))
 
-(defgeneric default-text-style
-    (object) (declare (dylan-modifiers open))) (=> text-style :: (false-or <text-style>))
-(defgeneric default-text-style-setter
-    ((text-style (false-or <text-style>)) object) (declare (dylan-modifiers open))) (=> text-style :: (false-or <text-style>))
+(defgeneric default-text-style (object))
+(defgeneric (setf default-text-style) (text-style object))
 
 
-(defclass <style-descriptor> (<object>) ((dylan-slot
+(defclass style-descriptor ()
   ; Default these to #f so that the port can fill them in appropriately
-  sealed slot default-foreground :: false-or (<ink>) = nil ,
-    :init-keyword :foreground) (dylan-slot
-  sealed slot default-background :: false-or (<ink>) = nil ,
-    :init-keyword :background) (dylan-slot
-  sealed slot default-text-style :: false-or (<text-style>) = nil ,
-    :init-keyword :text-style)) (declare (dylan-modifiers sealed)))
+  ((foreground :accessor default-foreground :initform nil :initarg :foreground)
+   (background :accessor default-background :initform nil :initarg :background)
+   (text-style :accessor default-text-style :initform nil :initarg :text-style)))
 
-(define-domain make sealed singleton (<style-descriptor>))
-(define-domain initialize sealed <style-descriptor>)
+(defun make-style-descriptor (&key foreground background text-style)
+  (make-instance 'style-descriptor :foreground foreground :background background
+                                   :text-style text-style))

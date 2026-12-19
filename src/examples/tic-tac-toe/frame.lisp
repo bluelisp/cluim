@@ -5,251 +5,179 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(defconstant $application-name "Open Dylan Tic-Tac-Toe")
-(defconstant $application-version "version 1.0")
 
-(defconstant $ttt-square-color $red)
-(defconstant $ttt-edge-color $black)
-(defconstant $tic-tac-toe-pen (make <pen> :width 3 :cap-shape :|round|))
+(in-package #:cluim.tic-tac-toe)
 
-(defconstant $ttt-square-size 40)
-(defconstant $ttt-square-rows 3)
-(defconstant $ttt-square-columns 3)
-(defconstant $max-number-of-moves (* $ttt-square-rows $ttt-square-columns))
+(defparameter *application-name* "Tic-Tac-Toe")
+(defparameter *application-version* "version 1.0")
 
-(defconstant <square-occupied> (false-or (limited <integer> :min 1 :max 2)))
+(defparameter *ttt-square-color* +red+)
+(defparameter *ttt-edge-color* +black+)
+(defparameter *tic-tac-toe-pen* (make-pen :width 3 :cap-shape :round))
 
-(defclass <ttt-square> (<simple-pane>) ((dylan-slot
-  slot square-coordinates :: <vector> , :init-keyword :square-coordinates) (dylan-slot
-  slot square-occupied :: <square-occupied> = nil)))
+(defclass ttt-square (drawing-pane)
+  ((coordinates :initarg :square-coordinates :reader square-coordinates))
+  (:default-initargs :width +ttt-square-size+ :height +ttt-square-size+
+                     :accepts-focus-p nil))
 
-(defmethod ttt-square-setter
-    ((square <ttt-square>) (player <square-occupied>)) (declare (dylan-results))
-  (setf (square-occupied square) player)
-  (cond ((sheet-mapped? square)
-    (repaint-sheet square $everywhere))))
+(defun square-occupied (square)
+  (destructuring-bind (row column) (square-coordinates square)
+    (aref (ttt-board (game (sheet-frame square))) row column)))
 
-(defmethod draw-ttt-piece
-    ((ttt-square <ttt-square>) (medium <medium>)) (declare (dylan-results))
-  (when (square-occupied ttt-square)
-    (multiple-value-bind (left top right bottom) (box-edges ttt-square))
-    (let ((half-width (floor/ (- right left) 2))))
-    (let ((half-height (floor/ (- bottom top) 2))))
-    (let ((x-radius (floor/ (- right left) 3))))
-    (let ((y-radius (floor/ (- bottom top) 3))))
-    (let ((x-center (+ left half-width))))
-    (let ((y-center (+ top half-height))))
-    (let ((color (dylan-select square-occupied (ttt-square)
-                  1 => $white
-                  2 => $black))))
-    (with-drawing-options medium :brush color :pen $tic-tac-toe-pen
-      (cond ((equal (square-occupied ttt-square) 2)
-        (draw-ellipse medium x-center y-center
-                     x-radius 0 0 y-radius :filled? nil))
-      (t
-        (draw-line medium
-                  (- x-center x-radius) (- y-center y-radius)
-                  (+ x-center x-radius) (+ y-center y-radius))
-        (draw-line medium
-                  (- x-center x-radius) (+ y-center y-radius)
-                  (+ x-center x-radius) (- y-center y-radius))))
-      (force-display medium))))
+(defun ttt-square-setter (square player)
+  (destructuring-bind (row column) (square-coordinates square)
+    (move (ttt-board (game (sheet-frame square))) row column player))
+  (repaint square))
 
-(defmethod handle-repaint
-    ((ttt-square <ttt-square>) (medium <medium>) (region <region>)) (declare (dylan-results))
-  (multiple-value-bind (left top right bottom) (box-edges ttt-square))
-  (with-drawing-options medium :brush $ttt-square-color
-    (draw-rectangle medium left top right bottom :filled? t))
-  (with-drawing-options medium :brush $ttt-edge-color
-    (draw-rectangle medium left top right bottom :filled? nil))
-  (cond ((square-occupied ttt-square)
-    (draw-ttt-piece ttt-square medium))))
+(defun draw-ttt-piece (square medium width height)
+  (let ((player (square-occupied square)))
+    (when player
+      (let ((cx (floor width 2)) (cy (floor height 2))
+            (rx (floor width 3)) (ry (floor height 3)))
+        (with-drawing-options (medium :brush (if (= player 2) +black+ +white+)
+                                      :pen *tic-tac-toe-pen*)
+          (if (= player 2)
+              (draw-ellipse medium cx cy rx 0 0 ry :filled nil)
+              (progn
+                (draw-line medium (- cx rx) (- cy ry) (+ cx rx) (+ cy ry))
+                (draw-line medium (- cx rx) (+ cy ry) (+ cx rx) (- cy ry)))))))))
 
-(defmethod display-message
-    ((frame <frame>) (message <string>) &key (beep? nil))
- (declare (dylan-results))
-  (setf (frame-status-message frame) message)
-  (when beep? (beep frame)))
+(defmethod paint-sheet ((square ttt-square) (medium medium) region)
+  (declare (ignore region))
+  (multiple-value-bind (width height) (sheet-size square)
+    (draw-rectangle medium 0 0 width height :filled t :color *ttt-square-color*)
+    (draw-rectangle medium 0 0 width height :filled nil :color *ttt-edge-color*)
+    (draw-ttt-piece square medium width height)))
 
-(defmethod handle-event
-    ((ttt-square <ttt-square>) (event <button-release-event>)) (declare (dylan-results))
-  (let ((frame (sheet-frame ttt-square))))
-  (cond (frame
-    (cond ((and (eq (event-button event) $left-button)
-          (not (square-occupied ttt-square)))
-      (dylan-select frame . game . turn
-        3 => (display-message frame "Game is over")
-        *computer-player* => (display-message frame "Its not your turn" :beep? t)
-        otherwise => (add-ttt-piece ttt-square frame)))))))
+(defun display-message (frame message &key beep-p)
+  (setf (gadget-label (status frame)) message)
+  (when beep-p (cluim::beep frame)))
 
-(define-frame <ttt-frame> <simple-frame>
-  constant slot game :: (equal <ttt-game> (make <ttt-game>)) ,
-    :init-keyword :game
-  pane (ttt-frame-table-pane frame)
-    (make <grid-layout>
-         :contents (ttt-frame-squares frame)
-         :cell-space-requirement (make <space-requirement>
-                                      :width $ttt-square-size
-                                      :height $ttt-square-size)
-         :spacing 0)
-  pane (buttons frame)
-    (make <push-button>
-         :label "New game"
-         :activate-callback (lambda (button)
-                              (new-game (sheet-frame button))))
-  pane (status frame)
-    (make <status-bar>)
-  pane (main-layout frame)
-    (vertically :spacing 10
-      (horizontally :spacing 2 :x-alignment :|center|
-        (buttons frame))
-      (make <drawing-pane>
-           :children (vector (ttt-frame-table-pane frame))
-           :foreground $ttt-square-color))
-  pane (exit-button frame)
-    (make <push-menu-button>
-         :label "E&xit"
-         :activate-callback (lambda (button)
-                              (exit-frame (sheet-frame button))))
-  pane (file-menu frame)
-    (make <menu>
-         :label "&File"
-         :children
-           (vector (make <menu-button>
-                       :label "New Game"
-                       :activate-callback (lambda (button)
-                                            (new-game (sheet-frame button))))
-                  (make <push-menu-box>
-                       :children (vector (exit-button frame)))))
-  pane (options-menu frame)
-    (make <menu>
-         :label "&Options"
-         :children
-           (vector (make <radio-menu-box>
-                       :items (list (list "Play &X" :|x|)
-                                (list "Play &Y" :|o|)
-                                (list "&Two Players" :|two-players|))
-                       :label-key first
-                       :value-key second
-                       :value-changed-callback
-                         (lambda (b)
-                           (ttt-set-players (sheet-frame b) (gadget-value b))))))
-  pane (help-menu frame)
-    (make <menu>
-         :label "Help"
-         :children
-           (vector (make <push-menu-button>
-                       :label (format-to-string "About %s" $application-name)
-                       :activate-callback
-                         (lambda (button)
-                           (about-ttt (sheet-frame button))))))
-  (menu-bar frame)
-    (make <menu-bar>
-         :children (vector (file-menu frame)
-                          (options-menu frame)
-                          (help-menu frame)))
-  (layout frame) (main-layout frame)
-  (status-bar frame) (status frame)
-  keyword (equal :title $application-name))
+(defmethod handle-event ((square ttt-square) (event button-release-event))
+  (let ((frame (sheet-frame square)))
+    (when (and frame (= (cluim::button-mask (event-button event)) +left-button+))
+      (let ((game (game frame)))
+        (cond ((outcome game) nil)
+              ((eql (turn game) (computer-player game))
+               (display-message frame "It's not your turn" :beep-p t))
+              ((not (square-occupied square)) (add-ttt-piece square frame))))
+      t)))
+
+(define-frame ttt-frame (simple-frame)
+  (game :initarg :game :initform (make-instance 'ttt-game) :reader game)
+  (:pane (ttt-frame-table-pane frame)
+    (make-instance 'grid-layout :children (ttt-frame-squares frame)
+                   :rows +ttt-square-rows+ :columns +ttt-square-columns+ :spacing 0
+                   :cell-space-requirement (make-space-requirement :width +ttt-square-size+
+                                                                  :height +ttt-square-size+)))
+  (:pane (buttons frame)
+    (make-instance 'push-button :label "New game"
+                   :activate-callback (lambda (button) (declare (ignore button)) (new-game frame))))
+  (:pane (status frame)
+    (make-instance 'label :label "X to move"))
+  (:pane (main-layout frame)
+    (make-instance 'column-layout :spacing 10 :x-alignment :center
+                   :children (list (buttons frame) (ttt-frame-table-pane frame) (status frame))))
+  (:pane (exit-button frame)
+    (make-instance 'push-menu-button :label "E&xit"
+                   :activate-callback (lambda (button) (declare (ignore button)) (exit-frame frame))))
+  (:pane (file-menu frame)
+    (make-instance 'menu :label "&File"
+                   :children (vector (make-instance 'menu-button :label "&New Game"
+                                                    :activate-callback
+                                                    (lambda (button)
+                                                      (declare (ignore button))
+                                                      (new-game frame)))
+                                     (make-instance 'push-menu-box
+                                                    :children (vector (exit-button frame))))))
+  (:pane (options-menu frame)
+    (make-instance 'menu :label "&Options"
+                   :children (vector (make-instance 'radio-menu-box
+                                                    :items '(("Play &X" :x) ("Play &O" :o)
+                                                             ("&Two Players" :two-players))
+                                                    :label-key #'first :value-key #'second :value :x
+                                                    :value-changed-callback
+                                                    (lambda (box)
+                                                      (ttt-set-players frame (gadget-value box)))))))
+  (:pane (help-menu frame)
+    (make-instance 'menu :label "&Help"
+                   :children (vector (make-instance 'push-menu-button
+                                                    :label "About Tic-Tac-Toe"
+                                                    :activate-callback
+                                                    (lambda (button)
+                                                      (declare (ignore button))
+                                                      (about-ttt frame))))))
+  (:menu-bar (frame)
+    (make-instance 'menu-bar :children (vector (file-menu frame) (options-menu frame) (help-menu frame))))
+  (:layout (frame) (main-layout frame))
+  (:default-initargs :title *application-name*))
 
 ; Return something useful for the contents: init arg of <grid-pane>.
-(defmethod ttt-frame-squares
-    ((frame <ttt-frame>)) (declare (dylan-results))
-  (let ((array (or (ttt-board (game frame))
-                (progn
-                    (setf (ttt-board (game frame)) (make-ttt-board)))))))
-  (map-as <vector>
-         (lambda (row)
-           (map-as <vector>
-                  (lambda (col) (aref array row col))
-                  (range :from 0 :below (dimension array 1))))
-         (range :from 0 :below (dimension array 0))))
+(defun ttt-frame-squares (frame)
+  (declare (ignore frame))
+  (loop for row below +ttt-square-rows+ append
+        (loop for column below +ttt-square-columns+
+              collect (make-instance 'ttt-square :square-coordinates (list row column)))))
 
-(defmethod add-ttt-piece
-    ((ttt-square <ttt-square>) (frame <ttt-frame>)) (declare (dylan-results))
-  (let ((game (game frame))))
-  (cond ((or (equal (turn game) *human-player1*) (equal (turn game) *human-player2*))
-    (ttt-square-setter ttt-square (turn game))
-    (setf (moves game) (+ (moves game) 1))
-    (let ((over (over? game ttt-square))))
-    (cond (over
-      (display-winner frame over (turn game)))
-      ;game.turn := 3;
-    (t
-      (setf (turn game) (+ (modulo (turn game) 2) 1))
-      (cond ((equal (turn game) *computer-player*)
-        (computers-turn frame))))))))
+(defun add-ttt-piece (square frame)
+  (let ((game (game frame)))
+    (unless (or (outcome game) (square-occupied square))
+      (ttt-square-setter square (turn game))
+      (incf (moves game))
+      (destructuring-bind (row column) (square-coordinates square)
+        (let ((over (over game row column)))
+          (if over
+              (display-winner frame over (turn game))
+              (progn
+                (setf (turn game) (- 3 (turn game)))
+                (if (eql (turn game) (computer-player game))
+                    (computers-turn frame)
+                    (display-message frame (if (= (turn game) 1) "X to move" "O to move"))))))))))
 
-(defmethod frame-play-computers-move
-    ((frame <ttt-frame>)) (declare (dylan-results (row <integer>) (col <integer>)))
-  (let ((game (game frame))))
-  (game-play-computers-move game))
+(defun frame-play-computers-move (frame)
+  (game-play-computers-move (game frame)))
 
-(defmethod computers-turn
-    ((frame <ttt-frame>))
-  (multiple-value-bind (i j) (frame-play-computers-move frame))
-  (let ((game (game frame))))
-  (let ((over (game-computers-turn game i j))))
+(defun computers-turn (frame)
+  (multiple-value-bind (row column) (frame-play-computers-move frame)
+    (let* ((game (game frame))
+           (over (game-computers-turn game row column))
+           (square (elt (sheet-children (ttt-frame-table-pane frame))
+                        (+ (* row +ttt-square-columns+) column))))
+      (repaint square)
+      (if over
+          (display-winner frame over (turn game))
+          (progn
+            (setf (turn game) (- 3 (turn game)))
+            (display-message frame (if (= (turn game) 1) "X to move" "O to move")))))))
 
-  (cond (over
-    (display-winner frame over *computer-player*))
-    ; game.turn := 3;
-  (t
-    (setf (turn game) (+ (modulo (turn game) 2) 1)))))
+(defun new-game (frame)
+  (let ((game (game frame)))
+    (setf (turn game) 1 (moves game) 0 (outcome game) nil)
+    (dotimes (index +max-number-of-moves+)
+      (setf (row-major-aref (ttt-board game) index) nil))
+    (map nil #'repaint (sheet-children (ttt-frame-table-pane frame)))
+    (display-message frame "X to move")
+    (when (eql (computer-player game) 1)
+      (computers-turn frame))))
 
-(defmethod new-game ((frame <ttt-frame>))
-  (display-message frame "")
-  (let ((game (game frame))))
-  (setf (turn game) 1)
-  (setf (moves game) 0)
-  (loop for i from 0 below $ttt-square-rows do
-    (loop for j from 0 below $ttt-square-columns do
-      (ttt-square-setter (aref (ttt-board game) i j) nil)))
-  (cond ((equal *computer-player* (turn game))
-    (computers-turn frame))))
-
-
-(defmethod choose-players
-    ((frame <ttt-frame>) (type (one-of :|x| :|o| :|two-players|)))
- (declare (dylan-results))
-  (dylan-select type
-    :|x| =>
-      (setf *human-player1* 1)
-      (setf *human-player2* 1)
-      (setf *computer-player* 2)
-    :|o| =>
-      (setf *human-player1* 2)
-      (setf *human-player2* 2)
-      (setf *computer-player* 1)
-    :|two-players| =>
-      (setf *human-player1* 1)
-      (setf *human-player2* 2)
-      (setf *computer-player* 5))
+(defun choose-players (frame type)
+  (setf (computer-player (game frame)) (ecase type (:x 2) (:o 1) (:two-players nil)))
   (new-game frame))
 
-(defmethod ttt-set-players
-    ((frame <ttt-frame>) new-players) (declare (dylan-results))
+(defun ttt-set-players (frame new-players)
   (choose-players frame new-players))
 
 
-(defmethod display-winner
-    ((frame <ttt-frame>)
-     (outcome (one-of :|win| :|draw|))
-     (winner <integer>))
- (declare (dylan-results))
-  (dylan-select outcome
-    :|win| =>
-      (dylan-select winner
-        1 => (display-message frame "X wins!")
-        2 => (display-message frame "O wins!"))
-    :|draw| =>
-      (display-message frame "A draw.")))
+(defun display-winner (frame outcome winner)
+  (setf (outcome (game frame)) outcome)
+  (display-message frame (ecase outcome
+                           (:win (if (= winner 1) "X wins!" "O wins!"))
+                           (:draw "A draw."))))
 
-(defmethod about-ttt ((frame <ttt-frame>)) (declare (dylan-results))
-  (notify-user (format-to-string "%s %s" $application-name $application-version)
-              :owner frame))
+(defun about-ttt (frame)
+  (notify-user (format nil "~A ~A" *application-name* *application-version*) :owner frame))
 
-(defmethod play-tic-tac-toe () (declare (dylan-results))
-  (start-frame (make <ttt-frame>)))
-
-
+(defun play-tic-tac-toe (&key port)
+  (let ((frame (make-instance 'ttt-frame)))
+    (if port (start-frame frame :port port) (start-frame frame))
+    frame))

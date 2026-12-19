@@ -5,10 +5,10 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-library duim-geometry
-  use dylan
+(defpackage #:cluim.geometry
+  (:use #:cl #:cluim)
+  (:nicknames #:duim-geometry))
 
-  use duim-utilities
-
-  export duim-geometry
-  export duim-geometry-internals)
+(defpackage #:cluim.geometry-internals
+  (:use #:cl #:cluim.geometry #:cluim.utilities)
+  (:nicknames #:duim-geometry-internals))

@@ -7,127 +7,127 @@
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
 ;/ Carets
 
-(define-protocol <<caret-protocol>>
-  function (make-caret
-    port :: <abstract-port> sheet :: <abstract-sheet> &key x y width height)
- (=> caret :: <caret>)
-  getter (caret-sheet
-    caret :: <caret>) (=> sheet :: (false-or <abstract-sheet>))
-  function (caret-position
-    caret :: <caret>) (=> x :: <integer> y :: <integer>)
-  function (set-caret-position
-    caret :: <caret> x :: <integer> y :: <integer> &key fast?) (=>)
-  function (do-set-caret-position
-    caret :: <caret> x :: <integer> y :: <integer>) (=>)
-  function (caret-size
-    caret :: <caret>) (=> width :: <integer> height :: <integer>)
-  function (set-caret-size
-    caret :: <caret> width :: <integer> height :: <integer>) (=>)
-  function (do-set-caret-size
-    caret :: <caret> width :: <integer> height :: <integer>) (=>)
-  getter (caret-visible?
-    caret :: <caret>) (=> visible? :: <boolean>)
-  setter (caret-visible?-setter
-    visible? caret :: <caret> &key tooltip?) (=> visible?)
-  function (do-show-caret
-    caret :: <caret> &key tooltip?) (=>)
-  function (do-hide-caret
-    caret :: <caret> &key tooltip?) (=>))
+(in-package #:cluim)
+
+(export '(basic-caret make-caret caret-sheet caret-position set-caret-position
+          do-set-caret-position caret-size set-caret-size do-set-caret-size
+          caret-visible-p do-show-caret do-hide-caret sheet-caret
+          with-caret-position-saved with-caret-hidden))
+
+(defgeneric make-caret (port sheet &key x y width height))
+(defgeneric caret-sheet (caret))
+(defgeneric caret-position (caret))
+(defgeneric set-caret-position (caret x y &key fast-p))
+(defgeneric do-set-caret-position (caret x y))
+(defgeneric caret-size (caret))
+(defgeneric set-caret-size (caret width height))
+(defgeneric do-set-caret-size (caret width height))
+(defgeneric caret-visible-p (caret))
+(defgeneric (setf caret-visible-p) (visible-p caret &key tooltip-p))
+(defgeneric do-show-caret (caret &key tooltip-p))
+(defgeneric do-hide-caret (caret &key tooltip-p))
 
 
-(defclass <basic-caret> (<caret>) ((dylan-slot
-  sealed slot port :: false-or (<port>) = nil ,
-    :init-keyword :port ,
-    :setter %port-setter) (dylan-slot
-  sealed slot caret-sheet :: false-or (<sheet>) = nil ,
-    :init-keyword :sheet) (dylan-slot
-  sealed slot %x-position :: <integer> = 0 ,
-    :init-keyword :x) (dylan-slot
-  sealed slot %y-position :: <integer> = 0 ,
-    :init-keyword :y) (dylan-slot
-  sealed slot %width :: <integer> = 0 ,
-    :init-keyword :width) (dylan-slot
-  sealed slot %height :: <integer> = 0 ,
-    :init-keyword :height) (dylan-slot
-  ; Incremented when we hide the caret, 0 => visible
-  sealed slot %hide-count :: <integer> = 0)) (declare (dylan-modifiers open abstract primary)))
+(defclass basic-caret (caret)
+  ((port :initarg :port :initform nil :reader port :writer (setf %port))
+   (sheet :initarg :sheet :initform nil :accessor caret-sheet)
+   (x :type integer :initarg :x :initform 0)
+   (y :type integer :initarg :y :initform 0)
+   (width :type integer :initarg :width :initform 0)
+   (height :type integer :initarg :height :initform 0)
+   ; Incremented when we hide the caret, 0 => visible
+   (hide-count :type integer :initform 0)))
 
-(defmethod display
-    ((caret <basic-caret>)) (declare (dylan-results (display (false-or <display>))))
-  (let ((sheet (caret-sheet caret))))
-  (and sheet (display sheet)))
+(defmethod display ((caret basic-caret))
+  (let ((sheet (caret-sheet caret)))
+    (and sheet (display sheet))))
 
+;; The portable implementation tracks state without a native text widget.
+(defmethod make-caret (port (sheet sheet) &key (x 0) (y 0) (width 0) (height 0))
+  (make-instance 'basic-caret :port port :sheet sheet :x x :y y :width width :height height))
 
-; Returns X and Y in the coordinate system of the caret's sheet
-(defmethod caret-position
-    ((caret <basic-caret>)) (declare (dylan-modifiers sealed inline)) (declare (dylan-results (x <integer>) (y <integer>)))
-  (values (%x-position caret) (%y-position caret)))
+(defmethod do-set-caret-position ((caret basic-caret) x y)
+  (declare (ignore x y))
+  (values))
 
-(defmethod set-caret-position
-    ((caret <basic-caret>) (x <integer>) (y <integer>)
-     &key (fast? nil)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (unless (and (equal (%x-position caret) x)
-          (equal (%y-position caret) y))
-    (unless fast?                (funcall ; do no work if we're trying to be fast
-      do-set-caret-position caret x y))
-    (setf (%x-position caret) x)
-    (setf (%y-position caret) y)))
+(defmethod do-set-caret-size ((caret basic-caret) width height)
+  (declare (ignore width height))
+  (values))
+
+(defmethod do-show-caret ((caret basic-caret) &key tooltip-p)
+  (declare (ignore tooltip-p))
+  (values))
+
+(defmethod do-hide-caret ((caret basic-caret) &key tooltip-p)
+  (declare (ignore tooltip-p))
+  (values))
 
 
 ; Returns X and Y in the coordinate system of the caret's sheet
-(defmethod caret-size
-    ((caret <basic-caret>)) (declare (dylan-modifiers sealed inline)) (declare (dylan-results (width <integer>) (height <integer>)))
-  (values (%width caret) (%height caret)))
+(defmethod caret-position ((caret basic-caret))
+  (with-slots (x y) caret (values x y)))
 
-(defmethod set-caret-size
-    ((caret <basic-caret>) (width <integer>) (height <integer>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (unless (and (equal (%width caret) width)
-          (equal (%height caret) height))
-    (do-set-caret-size caret width height)
-    (setf (%width caret) width)
-    (setf (%height caret) height)))
+(defmethod set-caret-position ((caret basic-caret) (x integer) (y integer) &key fast-p)
+  (with-slots ((old-x x) (old-y y)) caret
+    (unless (and (= old-x x) (= old-y y))
+      (unless fast-p                ; do no work if we're trying to be fast
+        (do-set-caret-position caret x y))
+      (setf old-x x old-y y)))
+  (values))
 
 
-(defmethod caret-visible?
-    ((caret <basic-caret>)) (declare (dylan-modifiers sealed inline)) (declare (dylan-results (visible? <boolean>)))
-  (equal (%hide-count caret) 0))
+; Returns X and Y in the coordinate system of the caret's sheet
+(defmethod caret-size ((caret basic-caret))
+  (with-slots (width height) caret (values width height)))
 
-(defmethod caret-visible?-setter
-    ((visible? <boolean>) (caret <basic-caret>) &key tooltip?) (declare (dylan-modifiers sealed))
- (declare (dylan-results (visible? <boolean>)))
-  (cond (visible?
-    (unless (equal (%hide-count caret) 0)        (funcall ; don't let it go negative
-      dec! (%hide-count caret)))
-    (do-show-caret caret :tooltip? tooltip?))
-  (t
-    (inc! (%hide-count caret))
-    (do-hide-caret caret :tooltip? tooltip?)))
-  visible?)
+(defmethod set-caret-size ((caret basic-caret) (width integer) (height integer))
+  (with-slots ((old-width width) (old-height height)) caret
+    (unless (and (= old-width width) (= old-height height))
+      (do-set-caret-size caret width height)
+      (setf old-width width old-height height)))
+  (values))
+
+
+(defmethod caret-visible-p ((caret basic-caret))
+  (zerop (slot-value caret 'hide-count)))
+
+(defmethod (setf caret-visible-p) (visible-p (caret basic-caret) &key tooltip-p)
+  (with-slots (hide-count) caret
+    (cond (visible-p
+           (unless (zerop hide-count)        ; don't let it go negative
+             (decf hide-count))
+           (do-show-caret caret :tooltip-p tooltip-p))
+          (t
+           (incf hide-count)
+           (do-hide-caret caret :tooltip-p tooltip-p))))
+  visible-p)
 
 
 ;/ Carets and sheets
 
-(define-macro with-caret-position-saved
-  (dylan-brace (with-caret-position-saved ? sheet:expression
-      ? : body))
-    => (dylan-brace (progn
-           (let ((_caret (sheet-caret ? sheet))))
-           (multiple-value-bind (_x _y) (and (caret? _caret) (caret-position _caret)))
-           (block
-             ? body
-           (dylan-cleanup
-             (when (caret? _caret)
-               (set-caret-position _caret _x _y)))))))
+(defmethod sheet-caret ((sheet sheet))
+  (slot-value sheet 'caret))
 
-(define-macro with-caret-hidden
-  (dylan-brace (with-caret-hidden ? sheet:expression
-      ? : body))
-    => (dylan-brace (progn
-           (let ((_caret (sheet-caret ? sheet))))
-           (block
-             (when (caret? _caret)
-               (setf (caret-visible? _caret :tooltip? t) nil))
-             ? body
-           (dylan-cleanup
-             (when (caret? _caret)
-               (setf (caret-visible? _caret :tooltip? t) t)))))))
+(defmethod (setf sheet-caret) (caret (sheet sheet))
+  (check-type caret (or boolean caret))
+  (setf (slot-value sheet 'caret) caret))
+
+(defmacro with-caret-position-saved ((sheet) &body body)
+  (let ((caret (gensym)) (x (gensym)) (y (gensym)))
+    `(let ((,caret (sheet-caret ,sheet)))
+       (multiple-value-bind (,x ,y) (and (typep ,caret 'caret) (caret-position ,caret))
+         (unwind-protect
+              (progn ,@body)
+           (when (typep ,caret 'caret)
+             (set-caret-position ,caret ,x ,y)))))))
+
+(defmacro with-caret-hidden ((sheet) &body body)
+  (let ((caret (gensym)))
+    `(let ((,caret (sheet-caret ,sheet)))
+       (unwind-protect
+            (progn
+              (when (typep ,caret 'caret)
+                (setf (caret-visible-p ,caret :tooltip-p t) nil))
+              ,@body)
+         (when (typep ,caret 'caret)
+           (setf (caret-visible-p ,caret :tooltip-p t) t))))))

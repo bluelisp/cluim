@@ -1,0 +1,61 @@
+(in-package #:cluim.deuce)
+
+(defun check-diagram-splice (start end text)
+  (do-lines (lambda (line left right last)
+              (declare (ignore left right))
+              (when (and (diagram-line-p line)
+                         (not (and last (zerop (bp-index start))
+                                   (or (zerop (length text))
+                                       (char= (char text (1- (length text))) #\Newline)))))
+                (error "A diagram occupies its own line.")))
+            (make-interval start end) :skip-test nil))
+
+(defun splice-before-diagram (start end text)
+  (let* ((buffer (bp-buffer start)) (diagram (bp-line end))
+         (first (line-number (bp-line start))) (last (line-number diagram))
+         (rows (mapcar (lambda (contents) (make-text-line :owner buffer :contents contents))
+                       (butlast (split-lines text)))))
+    (loop for index from first below last
+          for line = (buffer-line buffer index)
+          do (dolist (point (copy-list (line-bps line)))
+               (relocate point diagram 0))
+             (setf (line-number line) nil (line-next line) nil (line-previous line) nil))
+    (install-lines buffer (concatenate 'vector (subseq (lines buffer) 0 first) rows
+                                       (subseq (lines buffer) last))
+                   (max 0 (1- first)))
+    (when (zerop first)
+      (relocate (interval-start-bp buffer) (buffer-line buffer 0) 0))
+    (setf (slot-value buffer 'tick) (incf *tick*))
+    (line-start diagram)))
+
+;;; Edits retain the first affected line and all unaffected line objects.
+;;; Points in deleted text collapse to its start; insertion has right gravity.
+(defun splice (a b text)
+  (when (diagram-line-p (bp-line b))
+    (return-from splice (splice-before-diagram a b text)))
+  (let* ((buffer (bp-buffer a)) (left (bp-line a)) (right (bp-line b))
+         (row (line-number left)) (last (line-number right))
+         (parts (split-lines text))
+         (extra (mapcar (lambda (s) (make-text-line :owner buffer :contents s)) (rest parts)))
+         (tail (if extra (car (last extra)) left))
+         (column (+ (if extra 0 (bp-index a)) (length (car (last parts)))))
+         (prefix (subseq (line-string left) 0 (bp-index a)))
+         (suffix (subseq (line-string right) (bp-index b))))
+    ;; In-place overwrites (including SETF BP-CHARACTER) keep all columns.
+    (unless (and (eq left right) (null extra) (= column (bp-index b)))
+      (dolist (point (loop for row-index from row to last
+                           append (copy-list (line-bps (buffer-line buffer row-index)))))
+        (when (and (<= row (line-number (bp-line point)) last) (not (bp< point a)))
+          (relocate point tail (+ column (if (eq (bp-line point) right)
+                                             (max 0 (- (bp-index point) (bp-index b))) 0))))))
+    (if extra
+        (progn
+          (set-line-text left (concatenate 'string prefix (first parts)))
+          (set-line-text tail (concatenate 'string (line-string tail) suffix)))
+        (set-line-text left (concatenate 'string prefix (first parts) suffix)))
+    (when (or extra (/= row last))
+      (loop for i from (1+ row) to last for line = (buffer-line buffer i)
+            do (setf (line-number line) nil (line-previous line) nil (line-next line) nil))
+      (install-lines buffer (concatenate 'vector (subseq (lines buffer) 0 (1+ row))
+                                         extra (subseq (lines buffer) (1+ last))) row))
+    (make-bp tail column)))

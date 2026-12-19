@@ -5,12 +5,11 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-library duim-sheets
-  use dylan
+(defpackage #:cluim.sheets
+  (:use #:cl #:cluim)
+  (:nicknames #:duim-sheets))
 
-  use duim-utilities
-  use duim-geometry
-  use duim-dcs
-
-  export duim-sheets
-  export duim-sheets-internals)
+(defpackage #:cluim.sheets-internals
+  (:use #:cl #:cluim.sheets #:cluim.utilities
+        #:cluim.geometry-internals #:cluim.dcs-internals)
+  (:nicknames #:duim-sheets-internals))

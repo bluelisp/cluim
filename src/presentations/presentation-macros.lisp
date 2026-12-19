@@ -5,9 +5,16 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim)
+
 ;/ Presentation macros
 
-(define-macro with-output-as-presentation)
+(export '(with-output-as-presentation with-input-context))
 
-(define-macro with-input-context)
+(defmacro with-output-as-presentation ((medium object type) &body body)
+  "Rebind MEDIUM to collect BODY's drawings in a single selectable record."
+  `(do-with-output-as-presentation ,medium ,object ,type (lambda (,medium) ,@body)))
 
+(defmacro with-input-context ((type &key tag override) &body body)
+  `(do-with-input-context ,type ,override (lambda () ,@body) ,tag))

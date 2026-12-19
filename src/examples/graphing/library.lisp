@@ -5,8 +5,7 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-library duim-graphing
-  use common-dylan
-  use duim
 
-  export duim-graphing)
+(defpackage #:cluim.graphing
+  (:use #:cl #:cluim)
+  (:export #:bar-chart #:bar-chart-pane #:bar #:bar-pane #:bar-scaling #:bar-minor-size #:bar-spacing #:run-bar-chart))

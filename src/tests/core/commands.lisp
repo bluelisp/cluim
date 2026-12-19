@@ -5,102 +5,136 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+(in-package #:cluim.reference-tests)
+
+(export 'run-upstream-command-tests)
+
 ;/ Command class tests
 
-(defmethod make-test-instance
-    ((class (subclass <command-decorator>))) (declare (dylan-modifiers sideways)) (declare (dylan-results (instance <command-decorator>)))
-  (make class :object "Dummy Object" :type <object>))
+(defmethod make-test-instance ((class (eql 'command-decorator)))
+  (make-instance class :object "Dummy Object" :type t))
 
-(defmethod make-test-instance
-    ((class (subclass <functional-command>))) (declare (dylan-modifiers sideways)) (declare (dylan-results (instance <functional-command>)))
-  (make class :server "Dummy Server" :function (always nil)))
+(defmethod make-test-instance ((class (eql 'functional-command)))
+  (make-instance class :server "Dummy Server" :function (constantly nil)))
 
-(define-test test-<command>
+(defun test-<command> ()
   ;---*** Fill this in...
   ;---*** Maybe get this from the commands test suite?
-)
+  (check-true "functional-command is a command" (subtypep 'functional-command 'command)))
 
-(define-test test-<functional-command>
+(defun test-<functional-command> ()
   ;---*** Fill this in...
-)
+  (check-true "test functional command"
+              (typep (make-test-instance 'functional-command) 'functional-command)))
 
-(define-test test-<command-decorator>
+(defun test-<command-decorator> ()
   ;---*** Fill this in...
-)
+  (check-equal "test command decorator"
+               (decorator-object (make-test-instance 'command-decorator)) "Dummy Object"))
 
-(define-test test-<command-table>
+(defun test-<command-table> ()
   ;---*** Fill this in...
-)
+  (check-true "test command table"
+              (typep (make-instance 'command-table :name :reference-test) 'command-table)))
 
 
 ;/ Command tests
 
-(define-test simple-commands-test
-  (let ((frame (make-test-frame <test-frame>))))
-  (let ((command (make <functional-command> :function test-callback :server frame))))
-  (prepare-for-test-callback)
-  (execute-command command)
-  (check-true "Execute command" (test-callback-invoked?)))
+(defun simple-commands-test ()
+  (let* ((frame (make-test-frame 'test-frame))
+         (invoked nil)
+         (command (make-instance 'functional-command :server frame
+                                 :function (lambda (server) (setf invoked (eq server frame))))))
+    (unwind-protect
+         (progn
+           (execute-command command)
+           (check-true "Execute command" invoked))
+      (destroy-frame frame))))
 
 
 ;/ Command table tests
 
-(define-test command-tables-test
-  (let ((command-table (make <command-table> :name :|Test Command Table|))))
-  (let ((command test-callback)))
-  (add-command command-table command)
-  (check-true "Add function to command-table"
-             (command-present? command-table command))
-  (remove-command command-table command)
-  (check-false "Remove function from command-table"
-              (command-present? command-table command))
-  (let ((command <functional-command>)))
-  (add-command command-table command)
-  (check-true "Add command class to command-table"
-             (command-present? command-table command))
-  (remove-command command-table command)
-  (check-false "Remove command class from command-table"
-              (command-present? command-table command))
-  (let ((command (make <functional-command> :function test-callback :server nil))))
-  (add-command command-table command)
-  (check-true "Add command to command-table"
-             (command-present? command-table command))
-  (remove-command command-table command)
-  (check-false "Remove command from command-table"
-              (command-present? command-table command)))
+(defun command-tables-test ()
+  (let ((table (make-instance 'command-table :name :test-command-table))
+        (callback (constantly nil)))
+    (dolist (entry (list (cons "function" callback)
+                         (cons "command class" 'functional-command)
+                         (cons "command" (make-instance 'functional-command :server nil
+                                                        :function callback))))
+      (let ((name (car entry))
+            (command (cdr entry)))
+        (add-command table command)
+        (check-true (concatenate 'string "Add " name " to command-table")
+                    (command-present-p table command))
+        (remove-command table command)
+        (check-false (concatenate 'string "Remove " name " from command-table")
+                     (command-present-p table command))))))
 
 
 ;/ Command table menu handling
 
-(defparameter *test-command-menus* (vector (vector "Identity" identity)
-           (vector "First" first)))
+(defparameter *test-command-menus* (vector (vector "Identity" #'identity) (vector "First" #'first)))
 
-(define-test command-table-menus-test
-  (let ((command-table (make <command-table> :name :|Test Command Table|))))
-  (loop for command-data in *test-command-menus* do
-    (add-command-table-menu-item
-      command-table (aref command-data 0) <command> (aref command-data 1)))
-  (let ((framem (find-test-frame-manager))))
-  (let ((menus (make-menus-from-command-table command-table nil framem :label "Test"))))
-  (let ((menu (and (equal (size menus) 1) (aref menus 0)))))
-  (check-true "Command table menu created" (and menu (instance? menu <menu>)))
-  (check-equal "Command table menu label" (gadget-label menu) "Test")
-  (let ((menu-items (sheet-children menu))))
-  (check-equal "Command table menu correct size"
-              (size menu-items) (size *test-command-menus*))
-  (loop for item in sheet-children (menu) ,
-       command-data in *test-command-menus* ,
-       count from 0 do
-    (check-equal (format-to-string "Command table menu item %d label" count)
-                (aref command-data 0) (gadget-label item))
-    (check-true (format-to-string "Command table menu item %d callback" count)
-               (not (equal (gadget-activate-callback item) nil))))
-  menus)
+(defun command-table-menus-test ()
+  (let ((table (make-instance 'command-table :name :test-command-table)))
+    (loop for command-data across *test-command-menus* do
+      (add-command-table-menu-item table (aref command-data 0) 'command (aref command-data 1)))
+    (let* ((menus (make-menus-from-command-table table nil (find-test-frame-manager) :label "Test"))
+           (menu (and (= (length menus) 1) (elt menus 0))))
+      (check-true "Command table menu created" (typep menu 'menu))
+      (check-equal "Command table menu label" (gadget-label menu) "Test")
+      (let ((items (sheet-children menu)))
+        (check-equal "Command table menu correct size" (length items) (length *test-command-menus*))
+        (loop for item in (coerce items 'list)
+              for command-data across *test-command-menus*
+              for count from 0 do
+          (check-equal (format nil "Command table menu item ~D label" count)
+                       (gadget-label item) (aref command-data 0))
+          (check-true (format nil "Command table menu item ~D callback" count)
+                      (gadget-activate-callback item))))
+      menus)))
 
 
 ;/ Define the commands test suite
 
-(define-suite duim-commands-suite
-  test simple-commands-test
-  test command-tables-test
-  test command-table-menus-test)
+(defun live-command-bars-test ()
+  (let* ((table (make-command-table :name :reference-command-bars))
+         (frame (make-test-frame 'test-frame :layout (make-instance 'test-list-box)
+                                 :command-table table))
+         (command (constantly nil)))
+    (unwind-protect
+         (progn
+           (add-command-table-menu-item table "First" 'function command :image "First")
+           (check-true "Live command menu" (sheet-ancestor-p (frame-menu-bar frame)
+                                                           (top-level-sheet frame)))
+           (check-true "Live command tool bar" (sheet-ancestor-p (frame-tool-bar frame)
+                                                               (top-level-sheet frame)))
+           (let ((gadgets nil))
+             (do-command-menu-gadgets (lambda (gadget) (push gadget gadgets)) frame command)
+             (check-equal "Command present in menu and tool bar" (length gadgets) 2)
+             (setf (command-enabled-p command frame) nil)
+             (check-true "Both command gadgets disabled"
+                         (every (lambda (gadget) (not (gadget-enabled-p gadget))) gadgets)))
+           (remove-command-table-menu-item table "First")
+           (check-false "Generated menu removed" (frame-menu-bar frame))
+           (check-false "Generated tool bar removed" (frame-tool-bar frame)))
+      (destroy-frame frame))))
+
+(defun run-upstream-command-tests ()
+  (test-<command>)
+  (test-<functional-command>)
+  (test-<command-decorator>)
+  (test-<command-table>)
+  (simple-commands-test)
+  (command-tables-test)
+  (command-table-menus-test)
+  (live-command-bars-test)
+  (check-true "Standard File table exposes Exit"
+              (command-present-p *standard-file-command-table* #'exit-frame))
+  (multiple-value-bind (completion matched value count)
+      (complete-from-sequence "sc we m" '(("Scott Wesley McKay" :person) ("Single White Male" :other))
+                              '(#\Space #\-))
+    (check-equal "Frame command completion" completion "Scott Wesley McKay")
+    (check-true "Frame command completion matched" matched)
+    (check-equal "Frame command completion value" value :person)
+    (check-equal "Frame command completion count" count 1)))

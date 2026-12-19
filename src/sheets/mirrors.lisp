@@ -7,42 +7,42 @@
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
 ;/ Mirrored sheets and mirrors
 
-(define-protocol <<mirrored-sheet-protocol>>
+(in-package #:cluim)
+
+(export '(sheet-with-resource-mixin mirrored-sheet-mixin basic-mirror sheet-resource-id
+          sheet-mirror sheet-direct-mirror mirror-sheet sheet-mirror-accepts-children-p
+          sheet-native-transform sheet-native-region sheet-native-edges
+          sheet-device-transform sheet-device-parent-transform sheet-device-parent
+          sheet-device-region sheet-device-edges port-handles-repaint-p
+          make-mirror do-make-mirror destroy-mirror map-mirror unmap-mirror
+          raise-mirror lower-mirror mirror-visible-p mirror-origin mirror-region
+          mirror-edges set-mirror-edges note-mirror-geometry-changed
+          update-mirror-region update-mirror-transform update-all-mirror-positions))
+
+;; Mirrored sheet protocol
   ; Mirroring a sheet
-  getter (sheet-mirror
-    sheet :: <abstract-sheet>) (=> mirror)
-  getter (mirror-sheet
-    mirror) (=> sheet :: <abstract-sheet>)
-  setter (mirror-sheet-setter
-    sheet :: <abstract-sheet> mirror) (=> sheet :: <abstract-sheet>)
+  (defgeneric sheet-mirror (sheet))
+  (defgeneric mirror-sheet (mirror))
+  (defgeneric (setf mirror-sheet) (sheet mirror))
   ; Sheet native and device coordinates
   ; The "ground" coordinate space for a sheet, almost always $identity-transform
-  getter (sheet-native-transform
-    sheet :: <abstract-sheet>) (=> transform :: <transform>)
-  setter (sheet-native-transform-setter
-    transform :: <transform> sheet :: <abstract-sheet>) (=> transform :: <transform>)
+  (defgeneric sheet-native-transform (sheet))
+  (defgeneric (setf sheet-native-transform) (transform sheet))
   ; The clipping region for a sheet in its "ground" coordinate space
   ; usually a box of (0,0, width,height).  There's no setter for this
   ; since that gets done by setting the mirror itself.
-  getter (sheet-native-region
-    sheet :: <abstract-sheet>) (=> region :: <region>)
+  (defgeneric sheet-native-region (sheet))
   ; Returns the edges of the <bounding-box> for the sheet's native region
   ; in its "ground" coordinate space
-  getter (sheet-native-edges
-    sheet :: <abstract-sheet>)
- (=> left :: <integer> top :: <integer> right :: <integer> bottom :: <integer>)
+  (defgeneric sheet-native-edges (sheet))
   ; Transform from sheet's coordinate space to the coordinate space of its
   ; first mirrored ancestor.  For a directly mirrored sheet, this will
   ; almost always be $identity-transform.
-  getter (sheet-device-transform
-    sheet :: <abstract-sheet>) (=> transform :: <transform>)
+  (defgeneric sheet-device-transform (sheet))
   ; The sheet's clipping region expressed in the coordinate space of its
   ; first mirrored ancestor.
-  getter (sheet-device-region
-    sheet :: <abstract-sheet>) (=> region :: <region>)
-  getter (sheet-device-edges
-    sheet :: <abstract-sheet>)
- (=> left :: <integer> top :: <integer> right :: <integer> bottom :: <integer>)
+  (defgeneric sheet-device-region (sheet))
+  (defgeneric sheet-device-edges (sheet))
   ; Mirror-based repainting
   ; In the X model, a repaint event comes in for every mirrored sheet.
   ; In the Windows model, a repaint event comes in for every mirrored sheet.
@@ -50,224 +50,190 @@
   ; This function should return #t for any sheet that gets automagically
   ; repainted by the native Window system, and should return #f for every
   ; sheet for which 'repaint-sheet' should arrange to call 'handle-repaint'
-  function (port-handles-repaint?
-    port :: <abstract-port> sheet :: <abstract-sheet>) (=> true? :: <boolean>))
+  (defgeneric port-handles-repaint-p (port sheet))
 
-(define-protocol <<mirror-protocol>>
+;; Mirror protocol
   ; Creating and destroying mirrors
-  function (make-mirror
-    port :: <abstract-port> sheet :: <abstract-sheet>) (=> mirror :: <mirror>)
-  function (do-make-mirror
-    port :: <abstract-port> sheet :: <abstract-sheet>) (=> mirror :: <mirror>)
-  function (destroy-mirror
-    port :: <abstract-port> sheet :: <abstract-sheet> mirror :: <mirror>) (=>)
-  function (map-mirror
-    port :: <abstract-port> sheet :: <abstract-sheet> mirror :: <mirror>) (=>)
-  function (unmap-mirror
-    port :: <abstract-port> sheet :: <abstract-sheet> mirror :: <mirror>) (=>)
-  function (raise-mirror
-    port :: <abstract-port> sheet :: <abstract-sheet> mirror :: <mirror>
-     &key activate?) (=>)
-  function (lower-mirror
-    port :: <abstract-port> sheet :: <abstract-sheet> mirror :: <mirror>) (=>)
-  function (mirror-visible?
-    port :: <abstract-port> sheet :: <abstract-sheet> mirror :: <mirror>)
- (=> true? :: <boolean>)
-  function (mirror-origin
-    port :: <abstract-port> sheet :: <abstract-sheet>) (=> origin)
+  (defgeneric make-mirror (port sheet))
+  (defgeneric do-make-mirror (port sheet))
+  (defgeneric destroy-mirror (port sheet mirror))
+  (defgeneric map-mirror (port sheet mirror))
+  (defgeneric unmap-mirror (port sheet mirror))
+  (defgeneric raise-mirror (port sheet mirror &key activate))
+  (defgeneric lower-mirror (port sheet mirror))
+  (defgeneric mirror-visible-p (port sheet mirror))
+  (defgeneric mirror-origin (port sheet))
   ; Mirror geometry
   ; Returns the region's mirror in the mirror coordinate space
-  function (mirror-region
-    port :: <abstract-port> sheet :: <abstract-sheet> mirror :: <mirror>)
- (=> region :: <region>)
+  (defgeneric mirror-region (port sheet mirror))
   ; Returns the coordinates of sheet's mirror's bounding box in the coordinates
   ; of the parent of the mirror, that is (left,top, right,bottom)
-  function (mirror-edges
-    port :: <abstract-port> sheet :: <abstract-sheet> mirror :: <mirror>)
- (=> left :: <integer> top :: <integer> right :: <integer> bottom :: <integer>)
+  (defgeneric mirror-edges (port sheet mirror))
   ; Set the edges of the sheet mirror in the coordinate space of the parent mirror.
   ;--- Should we add 'set-mirror-region' for consistency (and OpenDoc support)?
-  function (set-mirror-edges
-    port :: <abstract-port> sheet :: <abstract-sheet> mirror :: <mirror>
-     left :: <integer> top :: <integer> right :: <integer> bottom :: <integer>) (=>)
+  (defgeneric set-mirror-edges (port sheet mirror left top right bottom))
   ; Sheet <-> mirror synchronization
-  function (note-mirror-geometry-changed
-    port :: <abstract-port> sheet :: <abstract-sheet> region :: <region>) (=>)
-  function (update-mirror-region
-    port :: <abstract-port> sheet :: <abstract-sheet> mirror) (=>)
-  function (update-mirror-transform
-    port :: <abstract-port> sheet :: <abstract-sheet> mirror) (=>))
+  (defgeneric note-mirror-geometry-changed (port sheet region))
+  (defgeneric update-mirror-region (port sheet mirror))
+  (defgeneric update-mirror-transform (port sheet mirror))
 
 
 ;/ Mirrored sheets
 
 ; A sealed protocol...
-(defgeneric sheet-resource-id
-    ((sheet <abstract-sheet>))) (=> resource-id)
+(defgeneric sheet-resource-id (sheet))
 
-(defclass <sheet-with-resource-mixin> (<abstract-sheet>) ((dylan-slot
-  sealed constant slot sheet-resource-id = nil ,
-    :init-keyword :resource-id)) (declare (dylan-modifiers open abstract)))
+(defclass sheet-with-resource-mixin (abstract-sheet)
+  ((resource-id :initarg :resource-id :initform nil :reader sheet-resource-id)))
 
-(defmethod sheet-resource-id ((sheet <sheet>)) (declare (dylan-modifiers sealed)) (declare (dylan-results resource-id))
+(defmethod sheet-resource-id ((sheet sheet))
   nil)
 
 
 ; Another sealed protocol...
-(defgeneric sheet-direct-mirror
-    ((sheet <abstract-sheet>))) (=> mirror)
-(defgeneric sheet-direct-mirror-setter
-    (mirror (sheet <abstract-sheet>))) (=> mirror)
+(defgeneric sheet-direct-mirror (sheet))
+(defgeneric (setf sheet-direct-mirror) (mirror sheet))
+
+(defclass basic-mirror (mirror)
+  ((sheet :initarg :sheet :initform nil :accessor mirror-sheet)))
 
 ; This must come after <permanent-medium-mixin> in any CPL.  See the
 ; comments on <permanent-medium-mixin>'s class definition for why.
-(defclass <mirrored-sheet-mixin> (<sheet-with-resource-mixin>) ((dylan-slot
-  sealed slot sheet-direct-mirror = nil)) (declare (dylan-modifiers open abstract)))
+;; Ordinary portable widgets can also acquire a mirror at realization.
+;; The shared direct-mirror slot therefore lives on SHEET.
+(defclass mirrored-sheet-mixin (sheet-with-resource-mixin) ())
 
-(defmethod sheet-direct-mirror ((sheet <sheet>)) (declare (dylan-modifiers sealed)) (declare (dylan-results mirror))
-  nil)
+(defmethod sheet-direct-mirror ((sheet sheet))
+  (slot-value sheet 'direct-mirror))
+
+(defmethod (setf sheet-direct-mirror) (mirror (sheet sheet))
+  (check-type mirror (or null mirror))
+  (let ((old (sheet-direct-mirror sheet)))
+    (unless (eq old mirror)
+      (when (and mirror (mirror-sheet mirror) (not (eq sheet (mirror-sheet mirror))))
+        (error "Mirror ~S already belongs to ~S" mirror (mirror-sheet mirror)))
+      (when old (setf (mirror-sheet old) nil))
+      (setf (slot-value sheet 'direct-mirror) nil)
+      (invalidate-cached-transforms sheet)
+      (when mirror (setf (mirror-sheet mirror) sheet))
+      (setf (slot-value sheet 'direct-mirror) mirror)))
+  mirror)
 
 
-(defmethod do-destroy-sheet ((sheet <mirrored-sheet-mixin>)) (declare (dylan-results))
-  (let ((_port (port sheet))))
-  (let ((mirror (sheet-direct-mirror sheet))))
-  (when (and _port mirror)
-    (destroy-mirror _port sheet mirror))
-  (next-method)                ; off to <basic-sheet>
-)
+(defmethod do-destroy-sheet :before ((sheet sheet))
+  (let ((port (port sheet))
+        (mirror (sheet-direct-mirror sheet)))
+    (when (and port mirror)
+      (destroy-mirror port sheet mirror)))) ; off to <basic-sheet>
 
 ; This property allows certain mirrored sheets to decline to have
 ; mirrors parented into them
-(defmethod sheet-mirror-accepts-children?
-    ((sheet <mirrored-sheet-mixin>)) (declare (dylan-results (accepts-children? <boolean>)))
-  (equal (logand (sheet-flags sheet) %mirror_accepts_children) %mirror_accepts_children))
+(defmethod sheet-mirror-accepts-children-p :around ((sheet sheet))
+  (if (or (sheet-direct-mirror sheet) (typep sheet 'mirrored-sheet-mixin))
+      (logtest (sheet-flags sheet) %mirror_accepts_children)
+      (call-next-method)))
 
-(defmethod sheet-mirror-accepts-children?-setter
-    ((accepts-children? <boolean>) (sheet <mirrored-sheet-mixin>))
- (declare (dylan-results (accepts-children? <boolean>)))
+(defmethod (setf sheet-mirror-accepts-children-p) (accepts-p (sheet sheet))
   (setf (sheet-flags sheet)
-    (logior (logand (sheet-flags sheet) (lognot %mirror_accepts_children))
-              (cond (accepts-children? %mirror_accepts_children) (t 0))))
-  accepts-children?)
+        (logior (logandc2 (sheet-flags sheet) %mirror_accepts_children)
+                (if accepts-p %mirror_accepts_children 0)))
+  (map nil #'invalidate-cached-transforms (sheet-children sheet))
+  accepts-p)
 
 
 ;/ Native transformation, only meaningful on mirrored sheets
 
-(defmethod sheet-native-transform
-    ((sheet <mirrored-sheet-mixin>)) (declare (dylan-results (transform <transform>)))
-  $identity-transform)
+(defmethod sheet-native-transform ((sheet sheet))
+  +identity-transform+)
 
-(defmethod sheet-native-transform-setter
-    ((transform <transform>) (sheet <mirrored-sheet-mixin>))
- (declare (dylan-results (transform <transform>)))
-  (funcall ; The default implementation only supports the identity transform,
+(defmethod (setf sheet-native-transform) ((transform transform) (sheet sheet))
+  ; The default implementation only supports the identity transform,
   ; but back-ends can override this
-  assert (identity-transform? transform)
-         "The native transform %= is not the identity transform" transform)
+  (assert (identity-transform-p transform) ()
+          "The native transform ~S is not the identity transform" transform)
   transform)
 
 
 ;/ Device transformation
 
-(defmethod sheet-device-transform
-    ((sheet <sheet>)) (declare (dylan-results (transform <transform>)))
-  (sheet-device-parent-transform sheet))
+(defmethod sheet-cached-device-transform ((sheet sheet))
+  (slot-value sheet 'cached-device-transform))
 
-(defmethod sheet-device-transform
-    ((sheet <basic-sheet>)) (declare (dylan-results (transform <transform>)))
-  (or (sheet-cached-device-transform sheet)
-  (setf (sheet-cached-device-transform sheet) (next-method))))
+(defmethod (setf sheet-cached-device-transform) (value (sheet sheet))
+  (setf (slot-value sheet 'cached-device-transform) value))
 
-(defmethod sheet-device-transform
-    ((sheet <mirrored-sheet-mixin>)) (declare (dylan-results (transform <transform>)))
+(defmethod sheet-cached-device-region ((sheet sheet))
+  (slot-value sheet 'cached-device-region))
+
+(defmethod (setf sheet-cached-device-region) (value (sheet sheet))
+  (setf (slot-value sheet 'cached-device-region) value))
+
+(defmethod sheet-device-transform ((sheet sheet))
   ; If this sheet is directly mirrored, use the mirror's native transform
-  (cond ((sheet-direct-mirror sheet)
-    (sheet-native-transform sheet))
-  (t
-    (next-method))))
+  (if (sheet-direct-mirror sheet)
+      (sheet-native-transform sheet)
+      (or (sheet-cached-device-transform sheet)
+          (setf (sheet-cached-device-transform sheet)
+                (sheet-device-parent-transform sheet)))))
 
-(defmethod sheet-device-parent-transform
-    ((sheet <sheet>)) (declare (dylan-results (transform <transform>)))
-  (local (local-method parent-transform
-            ((sheet <sheet>)) (declare (dylan-results (transform <transform>)))
-          (let ((parent (sheet-parent sheet))))
-          ; For mirrored sheets that don't accept children, we just
-          ; go up the tree to find the first mirror that will
-          (cond ((and (sheet-direct-mirror parent)
-              (not (sheet-mirror-accepts-children? parent)))
-            (compose-transforms (sheet-transform parent) (parent-transform parent)))
-          (t
-            (sheet-device-transform parent)))))
-  (compose-transforms (sheet-transform sheet) (parent-transform sheet)))
+(defmethod sheet-device-parent-transform ((sheet sheet))
+  (labels ((parent-transform (sheet)
+             (let ((parent (sheet-parent sheet)))
+               ; For mirrored sheets that don't accept children, we just
+               ; go up the tree to find the first mirror that will
+               (cond ((null parent) +identity-transform+)
+                     ((and (sheet-direct-mirror parent)
+                           (not (sheet-mirror-accepts-children-p parent)))
+                      (compose-transforms (parent-transform parent) (sheet-transform parent)))
+                     (t (sheet-device-transform parent))))))
+    ;; CL COMPOSE-TRANSFORMS takes the outer transform first.
+    (compose-transforms (parent-transform sheet) (sheet-transform sheet))))
 
 
 ;/ Native region, only meaningful on mirrored sheets
 
 ; This conses, but you don't much ask for the native region
 ; of a mirrored sheet...
-(defmethod sheet-native-region
-    ((sheet <mirrored-sheet-mixin>)) (declare (dylan-results (region <region>)))
+(defmethod sheet-native-region ((sheet sheet))
   (transform-region (sheet-native-transform sheet) (sheet-region sheet)))
 
 
 ;/ Device region
 
-(defmethod sheet-device-region
-    ((sheet <sheet>)) (declare (dylan-results (region <region>)))
-  (let ((parent (sheet-device-parent sheet))))
-  (region-intersection
-    (transform-region (sheet-device-transform sheet) (sheet-region sheet))
-     (sheet-device-region parent)))
-
+(defmethod sheet-device-region ((sheet sheet))
+  (let ((parent (sheet-device-parent sheet :error-p nil))
+        (region (transform-region (sheet-device-transform sheet) (sheet-region sheet))))
+    (if parent (region-intersection region (sheet-device-region parent)) region)))
 ;--- This assumes that sheet siblings do not overlap
 ;--- This also assumes that sheet regions are implemented by <bounding-box>
-(defmethod sheet-device-region
-    ((sheet <basic-sheet>)) (declare (dylan-results (region <region>)))
-  (let ((region (sheet-cached-device-region sheet))))
-  ; We decache the device region by setting this slot to #f...
-  (dylan-case
-    (or (eq region $nowhere)                ; it can happen
-    (and region (not (box-invalidated? region)))) =>
-      region
-    region =>
-      ; Be very careful not to cons.  It's worth all this hair
-      ; because common operations such as scrolling invalidate
-      ; this cache all the time.
-      (multiple-value-bind (left top right bottom) (box-edges sheet))
-      (multiple-value-bind (pleft ptop pright pbottom) (progn
-            (let ((parent (sheet-device-parent sheet))))
-            (let ((region (sheet-device-region parent))))
-            (cond ((eq region $nowhere)
-              (values 0 0 0 0))
-            (t
-              (box-edges region)))))
-      (multiple-value-bind (valid? left top right bottom) (progn
-            (multiple-value-bind (sleft stop sright sbottom) (transform-box (sheet-device-transform sheet)
-                              left top right bottom))
-            (ltrb-intersects-ltrb? sleft stop sright sbottom
-                                  pleft ptop pright pbottom)))
-      (cond (valid?
-        (setf (sheet-cached-device-region sheet)        ; might cons a new region...
-          (set-box-edges region left top right bottom)))
-      (t
-        (setf (sheet-cached-device-region sheet) $nowhere)))
-    otherwise =>
-      (setf (sheet-cached-device-region sheet) (next-method))))
-
-(defmethod sheet-device-region
-    ((sheet <mirrored-sheet-mixin>)) (declare (dylan-results (region <region>)))
-  (sheet-native-region sheet))
+(defmethod sheet-device-region :around ((sheet sheet))
+  (let ((region (sheet-cached-device-region sheet)))
+    ; We decache the device region by setting this slot to #f...
+    (cond ((sheet-direct-mirror sheet) (sheet-native-region sheet))
+          ((or (eq region +nowhere+)                ; it can happen
+               (and region (not (box-invalidated-p region))))
+           region)
+          ((and region (sheet-device-parent sheet :error-p nil))
+           ; Be very careful not to cons.  It's worth all this hair
+           ; because common operations such as scrolling invalidate
+           ; this cache all the time.
+           (let ((clip (sheet-device-region (sheet-device-parent sheet))))
+             (multiple-value-bind (valid-p left top right bottom)
+                 (unless (eq clip +nowhere+)
+                   (multiple-value-call #'ltrb-intersects-ltrb-p
+                     (sheet-device-edges sheet) (box-edges clip)))
+               (setf (sheet-cached-device-region sheet)
+                     (if valid-p                ; might cons a new region...
+                         (set-box-edges region left top right bottom)
+                         +nowhere+)))))
+          (t (setf (sheet-cached-device-region sheet) (call-next-method))))))
 
 
 ;/ Native edges
 
 ; Returns the edges of the <bounding-box> for the sheet's native region
-(defmethod sheet-native-edges
-    ((sheet <mirrored-sheet-mixin>))
- (declare (dylan-results (left <integer>) (top <integer>)
-     (right <integer>) (bottom <integer>)))
-  (multiple-value-bind (left top right bottom) (box-edges sheet))
-  (transform-box (sheet-native-transform sheet) left top right bottom))
+(defmethod sheet-native-edges ((sheet sheet))
+  (multiple-value-call #'transform-box (sheet-native-transform sheet) (box-edges sheet)))
 
 
 ;/ Mirror region stuff
@@ -275,128 +241,104 @@
 ;--- Note: this doesn't behave like other 'sheet-XXX-edges' functions;
 ;--- it returns the edges as seen from the device parent, not as seen
 ;--- from the sheet itself
-(defmethod sheet-device-edges
-    ((sheet <sheet>))
- (declare (dylan-results (left <integer>) (top <integer>)
-     (right <integer>) (bottom <integer>)))
-  (multiple-value-bind (left top right bottom) (box-edges sheet))
-  (transform-box (sheet-device-transform sheet) left top right bottom))
-
-(defmethod sheet-device-edges
-    ((sheet <mirrored-sheet-mixin>))
- (declare (dylan-results (left <integer>) (top <integer>)
-     (right <integer>) (bottom <integer>)))
-  (multiple-value-bind (left top right bottom) (box-edges sheet))
-  (transform-box (sheet-device-parent-transform sheet) left top right bottom))
+(defmethod sheet-device-edges ((sheet sheet))
+  (multiple-value-call #'transform-box
+    (if (sheet-direct-mirror sheet)
+        (sheet-device-parent-transform sheet)
+        (sheet-device-transform sheet))
+    (box-edges sheet)))
 
 
 ; Returns the region for the sheet mirror.
 ; Default method makes a box from the result of (new) 'mirror-edges'
-(defmethod mirror-region
-    ((_port <basic-port>) (sheet <sheet>) (mirror <mirror>))
- (declare (dylan-results (region <region>)))
-  (multiple-value-bind (left top right bottom) (mirror-edges _port sheet mirror))
-  (make-bounding-box left top right bottom))
+(defmethod mirror-region ((port port) (sheet sheet) (mirror mirror))
+  (multiple-value-call #'make-bounding-box (mirror-edges port sheet mirror)))
 
 
-(defmethod mirror-origin
-    ((_port <basic-port>) (sheet <sheet>)) (declare (dylan-results origin))
-  :|north-west|)
+(defmethod mirror-origin ((port port) (sheet sheet))
+  :north-west)
 
 
 ;/ Finding and making mirrors
 
-(defmethod sheet-mirror
-    ((sheet <sheet>)) (declare (dylan-results (mirror (false-or <mirror>))))
+(defmethod sheet-mirror ((sheet sheet))
   (or (sheet-direct-mirror sheet)
-  (progn
-      (let ((parent (sheet-device-parent sheet :error? nil))))
-      (and parent (sheet-direct-mirror parent)))))
-
+      (let ((parent (sheet-device-parent sheet :error-p nil)))
+        (and parent (sheet-direct-mirror parent)))))
 ; Returns the ancestor whose mirror will be the parent for this sheet's mirror
 ; This is for things like Windows group boxes, where the children's mirrors are
 ; siblings of the group box's mirror (!)
-(defun sheet-device-parent
-    ((sheet <sheet>) &key (error? t))
- (declare (dylan-results (sheet (false-or <mirrored-sheet-mixin>))))
-  (let ((parent (sheet-parent sheet))))
-  (dylan-case
-    (not parent) =>
-      (and error? (error "The sheet %= has no mirrored ancestors" sheet))
-    (sheet-mirror-accepts-children? parent) =>
-      parent
-    otherwise =>
-      (sheet-device-parent parent :error? error?)))
+(defun sheet-device-parent (sheet &key (error-p t))
+  (loop for parent = (sheet-parent sheet) then (sheet-parent parent)
+        while parent
+        when (and (sheet-direct-mirror parent) (sheet-mirror-accepts-children-p parent))
+          return parent
+        finally (when error-p (error "The sheet ~S has no mirrored ancestors" sheet))))
 
 
-(defmethod make-mirror
-    ((_port <port>) (sheet <mirrored-sheet-mixin>))
- (declare (dylan-results (mirror <mirror>)))
-  (let ((mirror (or (sheet-direct-mirror sheet)
-      (setf (sheet-direct-mirror sheet) (do-make-mirror _port sheet))))))
-  ; You might think we should update the mirror regions and transforms
-  ; here, but that will get taken care of by layout and space allocation
-  mirror)
+(defmethod make-mirror ((port port) (sheet sheet))
+  (or (sheet-direct-mirror sheet)
+      (let ((mirror (do-make-mirror port sheet)))
+        (check-type mirror mirror)
+        (setf (sheet-direct-mirror sheet) mirror)
+        ; You might think we should update the mirror regions and transforms
+        ; here, but that will get taken care of by layout and space allocation
+        mirror)))
+
+(defmethod destroy-mirror :after ((port port) (sheet sheet) (mirror mirror))
+  (when (eq (sheet-direct-mirror sheet) mirror)
+    (setf (sheet-direct-mirror sheet) nil)))
 
 
 ;/ Mirror notifications
 
-(defmethod note-sheet-mapped ((sheet <mirrored-sheet-mixin>)) (declare (dylan-results))
-  (next-method)                ; almost certainly the method on <sheet>
-  (let ((mirror (sheet-direct-mirror sheet))))
-  (assert mirror
-         "The sheet %= must be mirrored to map it" sheet)
-  (map-mirror (port sheet) sheet mirror))
+(defmethod note-sheet-mapped :after ((sheet sheet))
+  ; almost certainly the method on <sheet>
+  (let ((mirror (sheet-direct-mirror sheet)))
+    (when (and (display sheet) (typep sheet 'mirrored-sheet-mixin))
+      (assert mirror () "The sheet ~S must be mirrored to map it" sheet))
+    (when mirror (map-mirror (port sheet) sheet mirror))))
 
-(defmethod note-sheet-unmapped ((sheet <mirrored-sheet-mixin>)) (declare (dylan-results))
-  (next-method)                ; almost certainly the method on <sheet>
-  (let ((mirror (sheet-direct-mirror sheet))))
-  (assert mirror
-         "The sheet %= must be mirrored to unmap it" sheet)
-  (unmap-mirror (port sheet) sheet mirror))
+(defmethod note-sheet-unmapped :after ((sheet sheet))
+  ; almost certainly the method on <sheet>
+  (let ((mirror (sheet-direct-mirror sheet)))
+    (when (and (display sheet) (typep sheet 'mirrored-sheet-mixin))
+      (assert mirror () "The sheet ~S must be mirrored to unmap it" sheet))
+    (when mirror (unmap-mirror (port sheet) sheet mirror))))
 
 
-(defmethod do-note-sheet-attached ((sheet <mirrored-sheet-mixin>)) (declare (dylan-results))
-  (next-method)
+(defmethod do-note-sheet-attached :after ((sheet mirrored-sheet-mixin))
   (make-mirror (port sheet) sheet))
 
-(defmethod do-note-sheet-detached ((sheet <mirrored-sheet-mixin>)) (declare (dylan-results))
-  (next-method)
-  (let ((_port (port sheet))))
-  (let ((mirror (sheet-direct-mirror sheet))))
-  (when (and _port mirror)
-    (destroy-mirror _port sheet mirror)))
+(defmethod do-note-sheet-detached :before ((sheet sheet))
+  (let ((port (port sheet))
+        (mirror (sheet-direct-mirror sheet)))
+    (when (and port mirror)
+      (destroy-mirror port sheet mirror))))
 
 
 ; Mirrored sheets will take care of this themselves
-(defmethod repaint-within-parent
-    ((sheet <mirrored-sheet-mixin>) &key (clear? t)) (declare (dylan-results))
-  (ignore clear?)
+(defmethod repaint-within-parent ((sheet mirrored-sheet-mixin) &key (clear t))
+  (declare (ignore clear))
   nil)
 
 
 ;/ Mirror geometry notifications
 
-(defmethod note-region-changed
-    ((sheet <mirrored-sheet-mixin>)) (declare (dylan-results))
-  (next-method)
-  (let ((mirror (sheet-direct-mirror sheet))))
-  (let ((_port (port sheet))))
-  (when (and mirror _port)                (funcall ; can happen before attachment!
-    update-mirror-region _port sheet mirror)))
+(defmethod note-region-changed :after ((sheet sheet))
+  (let ((mirror (sheet-direct-mirror sheet)))
+    (when (and mirror (port sheet))                ; can happen before attachment!
+      (update-mirror-region (port sheet) sheet mirror))))
 
-(defmethod note-transform-changed
-    ((sheet <mirrored-sheet-mixin>)) (declare (dylan-results))
-  (next-method)
-  (let ((mirror (sheet-direct-mirror sheet))))
-  (let ((_port (port sheet))))
-  (when (and mirror _port)                (funcall ; can happen before attachment!
-    update-mirror-transform _port sheet mirror)))
+(defmethod note-transform-changed :after ((sheet sheet))
+  (let ((mirror (sheet-direct-mirror sheet)))
+    (when (and mirror (port sheet))                ; can happen before attachment!
+      (update-mirror-transform (port sheet) sheet mirror))))
 
 
 ;--- Maybe this should get done by 'note-transform-changed',
 ;--- but we are trying to keep that function cheap...
-(defmethod update-all-mirror-positions ((sheet <sheet>)) (declare (dylan-results))
+(defmethod update-all-mirror-positions ((sheet sheet))
   (do-sheet-tree (lambda (sheet)
                   (when (sheet-direct-mirror sheet)
                     (note-transform-changed sheet)))
@@ -408,67 +350,47 @@
 ; have to update the mirror itself
 ; This default implementation ensures the native (sheet->mirror)
 ; transform is the identity transform
-(defmethod update-mirror-region
-    ((_port <port>) (sheet <mirrored-sheet-mixin>) mirror) (declare (dylan-results))
+(defmethod update-mirror-region ((port port) (sheet sheet) mirror)
   ; Get the desired new coordinates in parent space
-  (multiple-value-bind (new-left new-top new-right new-bottom) (sheet-device-edges sheet))
-  ; Get the current mirror's corrdinates
-  (multiple-value-bind (current-left current-top current-right current-bottom) (mirror-edges (port sheet) sheet mirror))
-  (when (or (or (or (not (equal new-left current-left))
-        (not (equal new-top current-top)))
-        (not (equal new-right current-right)))
-        (not (equal new-bottom current-bottom)))
-    (set-mirror-edges (port sheet) sheet mirror
-                     new-left new-top new-right new-bottom)
-    (setf (sheet-native-transform sheet) $identity-transform)))
+  (multiple-value-bind (left top right bottom) (sheet-device-edges sheet)
+    ; Get the current mirror's corrdinates
+    (multiple-value-bind (old-left old-top old-right old-bottom) (mirror-edges port sheet mirror)
+      (unless (and (= left old-left) (= top old-top) (= right old-right) (= bottom old-bottom))
+        (set-mirror-edges port sheet mirror left top right bottom)
+        (setf (sheet-native-transform sheet) +identity-transform+)))))
 
 ; This gets called by 'note-transform-changed' on mirrored sheets.
 ; At this point, the sheet's position is the desired one, and we
 ; have to update the mirror itself
 ; This default implementation ensures the native (sheet->mirror)
 ; transform is the identity transform
-(defmethod update-mirror-transform
-    ((_port <port>) (sheet <mirrored-sheet-mixin>) mirror) (declare (dylan-results))
+(defmethod update-mirror-transform ((port port) (sheet sheet) mirror)
   ; Get the desired new coordinates in parent space
-  (multiple-value-bind (new-left new-top new-right new-bottom) (sheet-device-edges sheet))
-  ; Get the current mirror's coordinates
-  (multiple-value-bind (current-left current-top current-right current-bottom) (mirror-edges (port sheet) sheet mirror))
-  (ignore current-right current-bottom)
-  (when (or (not (equal new-left current-left))
-        (not (equal new-top current-top)))
-    (let ((width (- new-right new-left))))
-    (let ((height (- new-bottom new-top))))
-    (set-mirror-edges (port sheet) sheet mirror
-                     new-left new-top (+ new-left width) (+ new-top height))
-    (setf (sheet-native-transform sheet) $identity-transform)))
+  (multiple-value-bind (left top right bottom) (sheet-device-edges sheet)
+    ; Get the current mirror's coordinates
+    (multiple-value-bind (old-left old-top) (mirror-edges port sheet mirror)
+      (unless (and (= left old-left) (= top old-top))
+        (set-mirror-edges port sheet mirror left top right bottom)
+        (setf (sheet-native-transform sheet) +identity-transform+)))))
 
 ; Called from the back-ends, usually via window configuration events
-(defmethod note-mirror-geometry-changed
-    ((_port <port>) (sheet <mirrored-sheet-mixin>) (region <region>)) (declare (dylan-results))
-  (let ((mirror (sheet-mirror sheet))))
-  (when mirror
-    (multiple-value-bind ((new-left <integer>) (new-top <integer>)
-         (new-right <integer>) (new-bottom <integer>)) (progn
-          (multiple-value-bind (left top right bottom) (box-edges region))
-          (untransform-box (sheet-native-transform sheet) left top right bottom)))
-    (let ((new-width (- new-right new-left))) (declare (dylan-type new-width <integer>)))
-    (let ((new-height (- new-bottom new-top))) (declare (dylan-type new-height <integer>)))
-    (transform-distances! (sheet-transform sheet) new-width new-height)
-    (funcall ; This might well cause 'allocate-space' to run, notably when
-    ; called on a top-level sheet
-    set-sheet-edges sheet
-                    new-left new-top
-                    (+ new-left new-width) (+ new-top new-height))))
+(defmethod note-mirror-geometry-changed ((port port) (sheet sheet) (region region))
+  (when (sheet-mirror sheet)
+    (multiple-value-bind (left top right bottom)
+        (multiple-value-call #'untransform-box (sheet-native-transform sheet) (box-edges region))
+      (multiple-value-bind (width height)
+          (transform-distance (sheet-transform sheet) (- right left) (- bottom top))
+        ; This might well cause 'allocate-space' to run, notably when
+        ; called on a top-level sheet
+        (set-sheet-edges sheet left top (+ left width) (+ top height))))))
 
 
 ;/ Mirror-based repainting
 
 ; Unmirrored sheets need to have DUIM call 'handle-repaint' on them
-(defmethod port-handles-repaint?
-    ((port <port>) (sheet <sheet>)) (declare (dylan-results (true? <boolean>)))
+(defmethod port-handles-repaint-p ((port port) (sheet sheet))
   nil)
 
 ; For mirrored sheets, back-ends must implement their own methods!
-(defmethod port-handles-repaint?
-    ((port <port>) (sheet <mirrored-sheet-mixin>)) (declare (dylan-results (true? <boolean>)))
+(defmethod port-handles-repaint-p ((port port) (sheet mirrored-sheet-mixin))
   (error "The back-end must supply a method for 'port-handles-repaint?'"))

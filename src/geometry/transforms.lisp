@@ -5,627 +5,517 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim)
+
+(export '(transform-coordinate-sequence transform-coordinates-into!
+          transform transform-p transform-components transform-equal
+          +identity-transform+ identity-transform-p translation-transform-p
+          scaling-transform-p even-scaling-transform-p rectilinear-transform-p
+          rigid-transform-p reflection-transform-p invertible-transform-p
+          make-transform make-translation-transform make-scaling-transform
+          make-rotation-transform make-reflection-transform
+          make-scaling-transform* make-rotation-transform* make-reflection-transform*
+          compose-transforms invert-transform
+          compose-translation-with-transform compose-transform-with-translation
+          compose-scaling-with-transform compose-transform-with-scaling
+          compose-rotation-with-transform compose-transform-with-rotation
+          transform-position untransform-position transform-distance untransform-distance
+          transform-box untransform-box transform-angles untransform-angles
+          transform-error singular-transform singular-transform-transform
+          make-translation-transform-into! compose-transform-into! compose-translation-into!))
+
 ;/ Transformation protocol
 
-(define-protocol <<transform-protocol>>
-  function (transform-components
-    transform :: <transform>)
- (=> mxx :: <real> mxy :: <real> myx :: <real> myy :: <real>
-     tx :: <real> ty :: <real>)
-  function (transform-coordinate-sequence
-    transform :: <transform> coordinates :: <sequence> &key copy?)
- (=> coordinates :: <vector>)
+(defun transform-p (object) (typep object 'transform))
+
+(defgeneric transform-components (transform)
+  (:documentation "Return six reals MXX, MXY, MYX, MYY, TX, TY in row order followed by translation."))
+(defgeneric transform-coordinate-sequence (transform coordinates &key copy)
+  (:documentation "Return a vector; share only an identity-transformed vector when COPY is false."))
+(defgeneric transform-coordinates-into! (transform coordinates result))
   ; Constructors
-  function (make-transform
-    mxx :: <real> mxy :: <real> myx :: <real> myy :: <real>
-     tx :: <real> ty :: <real>) (=> transform :: <transform>)
-  function (make-translation-transform
-    tx :: <real> ty :: <real>) (=> transform :: <transform>)
-  function (make-scaling-transform
-    mx :: <real> my :: <real> &key origin-x origin-y)
- (=> transform :: <transform>)
-  function (make-scaling-transform*
-    mx :: <real> my :: <real> &key origin) (=> transform :: <transform>)
-  function (make-rotation-transform
-    angle :: <real> &key origin-x origin-y) (=> transform :: <transform>)
-  function (make-rotation-transform*
-    angle :: <real> &key origin) (=> transform :: <transform>)
-  function (make-reflection-transform
-    x1 :: <real> y1 :: <real> x2 :: <real> y2 :: <real>)
- (=> transform :: <transform>)
-  function (make-reflection-transform*
-    point-1 :: <point> point-2 :: <point>) (=> transform :: <transform>)
+(defgeneric make-transform (mxx mxy myx myy tx ty))
+(defgeneric make-translation-transform (tx ty))
+(defgeneric make-scaling-transform (mx my &key origin-x origin-y))
+(defgeneric make-scaling-transform* (mx my &key origin))
+(defgeneric make-rotation-transform (angle &key origin-x origin-y)
+  (:documentation "Rotate by ANGLE radians around the supplied origin (clockwise on a Y-down display)."))
+(defgeneric make-rotation-transform* (angle &key origin))
+(defgeneric make-reflection-transform (x1 y1 x2 y2))
+(defgeneric make-reflection-transform* (p q))
   ; Predicates
-  function (transform-equal
-    transform1 :: <transform> transform2 :: <transform>)
- (=> true? :: <boolean>)
-  function (identity-transform?
-    transform :: <transform>) (=> true? :: <boolean>)
-  function (translation-transform?
-    transform :: <transform>) (=> true? :: <boolean>)
-  function (invertible-transform?
-    transform :: <transform>) (=> true? :: <boolean>)
-  function (reflection-transform?
-    transform :: <transform>) (=> true? :: <boolean>)
-  function (rigid-transform?
-    transform :: <transform>) (=> true? :: <boolean>)
-  function (even-scaling-transform?
-    transform :: <transform>) (=> true? :: <boolean>)
-  function (scaling-transform?
-    transform :: <transform>) (=> true? :: <boolean>)
-  function (rectilinear-transform?
-    transform :: <transform>) (=> true? :: <boolean>)
+(defgeneric transform-equal (first second))
+(defgeneric identity-transform-p (transform))
+(defgeneric translation-transform-p (transform))
+(defgeneric invertible-transform-p (transform))
+(defgeneric reflection-transform-p (transform))
+(defgeneric rigid-transform-p (transform))
+(defgeneric even-scaling-transform-p (transform))
+(defgeneric scaling-transform-p (transform))
+(defgeneric rectilinear-transform-p (transform))
   ; Composition
-  function (compose-transforms
-    transform1 :: <transform> transform2 :: <transform>)
- (=> transform :: <transform>)
-  function (compose-translation-with-transform
-    transform :: <transform> tx :: <real> ty :: <real>)
- (=> transform :: <transform>)
-  function (compose-transform-with-translation
-    transform :: <transform> tx :: <real> ty :: <real>)
- (=> transform :: <transform>)
-  function (compose-scaling-with-transform
-    transform :: <transform> mx :: <real> my :: <real> &key origin)
- (=> transform :: <transform>)
-  function (compose-transform-with-scaling
-    transform :: <transform> mx :: <real> my :: <real> &key origin)
- (=> transform :: <transform>)
-  function (compose-rotation-with-transform
-    transform :: <transform> angle :: <real> &key origin)
- (=> transform :: <transform>)
-  function (compose-transform-with-rotation
-    transform :: <transform> angle :: <real> &key origin)
- (=> transform :: <transform>)
-  function (invert-transform
-    transform :: <transform>) (=> transform :: <transform>)
+(defgeneric compose-transforms (outer inner)
+  (:documentation "Return OUTER after INNER, i.e. apply the rightmost argument first."))
+(defgeneric compose-translation-with-transform (transform tx ty))
+(defgeneric compose-transform-with-translation (transform tx ty))
+(defgeneric compose-scaling-with-transform (transform mx my &key origin))
+(defgeneric compose-transform-with-scaling (transform mx my &key origin))
+(defgeneric compose-rotation-with-transform (transform angle &key origin))
+(defgeneric compose-transform-with-rotation (transform angle &key origin))
+(defgeneric invert-transform (transform)
+  (:documentation "Return the inverse, signalling SINGULAR-TRANSFORM for zero determinant."))
   ; Simple transformations
-  function (transform-position
-    transform :: <transform> x :: <real> y :: <real>)
- (=> x :: <real> y :: <real>)
-  function (untransform-position
-    transform :: <transform> x :: <real> y :: <real>)
- (=> x :: <real> y :: <real>)
-  function (transform-distance
-    transform :: <transform> dx :: <real> dy :: <real>)
- (=> dx :: <real> dy :: <real>)
-  function (untransform-distance
-    transform :: <transform> dx :: <real> dy :: <real>)
- (=> dx :: <real> dy :: <real>)
-  function (transform-angles
-    transform :: <transform> start-angle :: <real> end-angle :: <real>)
- (=> start-angle :: <real> end-angle :: <real>)
-  function (untransform-angles
-    transform :: <transform> start-angle :: <real> end-angle :: <real>)
- (=> start-angle :: <real> end-angle :: <real>)
+(defgeneric transform-position (transform x y))
+(defgeneric untransform-position (transform x y))
+(defgeneric transform-distance (transform dx dy))
+(defgeneric untransform-distance (transform dx dy))
+(defgeneric transform-angles (transform start end))
+(defgeneric untransform-angles (transform start end))
   ; Boxes, by definition, have integer coordinates
-  function (transform-box
-    transform :: <transform> x1 :: <integer> y1 :: <integer> x2 :: <integer> y2 :: <integer>)
- (=> left :: <integer> top :: <integer> right :: <integer> bottom :: <integer>)
-  function (untransform-box
-    transform :: <transform> x1 :: <integer> y1 :: <integer> x2 :: <integer> y2 :: <integer>)
-(=> left :: <integer> top :: <integer> right :: <integer> bottom :: <integer>))
+(defgeneric transform-box (transform x1 y1 x2 y2)
+  (:documentation "Return ordered integer edges for two opposite corners. Requires a rectilinear map."))
+(defgeneric untransform-box (transform x1 y1 x2 y2))
 
 
 ;/ The identity transform
 
-(defclass <identity-transform> (<transform>) () (declare (dylan-modifiers sealed)))
+(defclass identity-transform (transform) ())
 
-(define-domain make sealed singleton (<identity-transform>))
-(define-domain initialize sealed <identity-transform>)
-
-(defmethod transform-components
-    ((transform <identity-transform>)) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (mxx <integer>) (mxy <integer>) (myx <integer>) (myy <integer>)
-     (tx <integer>) (ty <integer>)))
+(defmethod transform-components ((tr identity-transform))
   (values 1 0 0 1 0 0))
 
-(defconstant $identity-transform (make <identity-transform>) (declare (dylan-type $identity-transform <identity-transform>)))
+;; DEFVAR preserves the singleton across reloads without a non-EQL DEFCONSTANT.
+(defvar +identity-transform+ (make-instance 'identity-transform))
 
 
 ;/ Translation transformations
 
-(defclass <translation-transform> (<transform>) ((dylan-slot
-  sealed slot %inverse :: false-or (<translation-transform>) = nil)) (declare (dylan-modifiers open abstract)))
+(defclass translation-transform (transform)
+  ((inverse :initform nil :accessor %inverse)
+   (tx :initarg :tx :accessor %tx) (ty :initarg :ty :accessor %ty)))
 
 
 ;/ Float translation transformations
 
-(defclass <float-translation-transform> (<translation-transform>) ((dylan-slot
-  sealed slot %tx :: <single-float> ,
-    :required-init-keyword :tx) (dylan-slot
-  sealed slot %ty :: <single-float> ,
-    :required-init-keyword :ty)) (declare (dylan-modifiers sealed)))
-
-(define-domain make sealed singleton (<float-translation-transform>))
-(define-domain initialize sealed <float-translation-transform>)
+(defclass float-translation-transform (translation-transform)
+  ((tx :type single-float :initarg :tx)
+   (ty :type single-float :initarg :ty)))
 
 (defmethod transform-components
-    ((transform <float-translation-transform>)) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (mxx <single-float>) (mxy <single-float>) (myx <single-float>) (myy <single-float>)
-     (tx <single-float>) (ty <single-float>)))
+    ((transform float-translation-transform))
   (values 1.0 0.0 0.0 1.0 (%tx transform) (%ty transform)))
 
 
 ;/ Integer translation transformations
 
-(defclass <integer-translation-transform> (<translation-transform>) ((dylan-slot
-  sealed slot %tx :: <integer> ,
-    :required-init-keyword :tx) (dylan-slot
-  sealed slot %ty :: <integer> ,
-    :required-init-keyword :ty)) (declare (dylan-modifiers sealed)))
-
-(define-domain make sealed singleton (<integer-translation-transform>))
-(define-domain initialize sealed <integer-translation-transform>)
+(defclass integer-translation-transform (translation-transform)
+  ((tx :type integer :initarg :tx)
+   (ty :type integer :initarg :ty)))
 
 (defmethod transform-components
-    ((transform <integer-translation-transform>)) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (mxx <integer>) (mxy <integer>) (myx <integer>) (myy <integer>)
-     (tx <integer>) (ty <integer>)))
+    ((transform integer-translation-transform))
   (values 1 0 0 1 (%tx transform) (%ty transform)))
 
 
 ;/ Conditions
 
-(defclass <transform-error> (<error>) () (declare (dylan-modifiers open abstract)))
-
-(defclass <singular-transform> (<transform-error>) ((dylan-slot
-  sealed constant slot %transform ,
-    :required-init-keyword :transform)) (declare (dylan-modifiers sealed)))
-
-(defmethod condition-to-string
-    ((condition <singular-transform>)) (declare (dylan-results (string <string>)))
-  (format-to-string "The transformation %= is singular" (%transform condition)))
+(define-condition transform-error (error) ())
+(define-condition singular-transform (transform-error)
+  ((transform :initarg :transform :reader singular-transform-transform))
+  (:report (lambda (c stream)
+             (format stream "The transformation ~S is singular."
+                     (singular-transform-transform c)))))
 
 
 ;/ Constructors
 
-(defmethod make-translation-transform
-    ((tx <real>) (ty <real>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (transform <transform>)))
-  (dylan-case
-    (and (zero? tx) (zero? ty)) =>
-      $identity-transform
-    (and (integral? tx) (integral? ty)) =>
-      (make <integer-translation-transform>
-           :tx (truncate tx) :ty (truncate ty))
-    otherwise =>
-      (make <float-translation-transform>
-           :tx (as <single-float> tx) :ty (as <single-float> ty))))
+(defun integral-coordinate-p (x) (= x (truncate x)))
 
-(defmethod make
-    ((class (eql <translation-transform>)) &key (tx 0) (ty 0)) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (transform <transform>)))
+(defmethod make-translation-transform
+    ((tx real) (ty real))
+  (cond ((and (zerop tx) (zerop ty))
+         +identity-transform+)
+        ((and (integral-coordinate-p tx) (integral-coordinate-p ty))
+         (make-instance 'integer-translation-transform
+                        :tx (truncate tx) :ty (truncate ty)))
+        (t
+         (make-instance 'float-translation-transform
+                        :tx (float tx 1.0) :ty (float ty 1.0)))))
+
+;; Dylan's MAKE on the abstract translation type is a factory.
+(defmethod make-instance ((class (eql (find-class 'translation-transform))) &rest args &key (tx 0) (ty 0))
+  (declare (ignore args))
   (make-translation-transform tx ty))
 
 
 ;/ Predicates
 
-(defmethod =
-    ((tr1 <transform>) (tr2 <transform>)) (declare (dylan-results (true? <boolean>)))
-  (or (eq tr1 tr2)
-  (transform-equal tr1 tr2)))
-
 (defmethod transform-equal
-    ((tr1 <identity-transform>) (tr2 <identity-transform>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
+    ((tr1 identity-transform) (tr2 identity-transform))
   t)
 
 (defmethod transform-equal
-    ((tr1 <translation-transform>) (tr2 <translation-transform>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
-  (and (equal (%tx ; NB: the translations can be integers or single floats here
-    tr1) (%tx tr2))
-  (equal (%ty tr1) (%ty tr2))))
+    ((tr1 translation-transform) (tr2 translation-transform))
+  (and (= (%tx tr1) (%tx tr2)) ; NB: the translations can be integers or single floats here
+       (= (%ty tr1) (%ty tr2))))
 
+;; CL:= is numeric only. Fold Dylan's pointer equality shortcut into this generic.
 (defmethod transform-equal
-    ((tr1 <transform>) (tr2 <transform>)) (declare (dylan-results (true? <boolean>)))
-  (multiple-value-bind (mxx1 mxy1 myx1 myy1 tx1 ty1) (transform-components tr1))
-  (multiple-value-bind (mxx2 mxy2 myx2 myy2 tx2 ty2) (transform-components tr2))
-  (and (and (and (and (and (equal mxx1 mxx2)
-  (equal mxy1 mxy2))
-  (equal myx1 myx2))
-  (equal myy1 myy2))
-  (equal tx1 tx2))
-  (equal ty1 ty2)))
+    ((tr1 transform) (tr2 transform))
+  (or (eq tr1 tr2)
+      (every #'= (multiple-value-list (transform-components tr1))
+                 (multiple-value-list (transform-components tr2)))))
 
 
 ; Identity transform?
-(defmethod identity-transform?
-    ((transform <identity-transform>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
+(defmethod identity-transform-p
+    ((transform identity-transform))
   t)
 
-(defmethod identity-transform?
-    ((transform <translation-transform>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
+(defmethod identity-transform-p
+    ((transform translation-transform))
   nil)
 
 
 ; Translation transform?
-(defmethod translation-transform?
-    ((transform <identity-transform>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
+(defmethod translation-transform-p
+    ((transform identity-transform))
   t)
 
-(defmethod translation-transform?
-    ((transform <translation-transform>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
+(defmethod translation-transform-p
+    ((transform translation-transform))
   t)
 
 
 ; Invertible transform?
-(defmethod invertible-transform?
-    ((transform <identity-transform>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
+(defmethod invertible-transform-p
+    ((transform identity-transform))
   t)
 
-(defmethod invertible-transform?
-    ((transform <translation-transform>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
+(defmethod invertible-transform-p
+    ((transform translation-transform))
   t)
 
 
 ; Reflection transform?
-(defmethod reflection-transform?
-    ((transform <identity-transform>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
+(defmethod reflection-transform-p
+    ((transform identity-transform))
   nil)
 
-(defmethod reflection-transform?
-    ((transform <translation-transform>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
+(defmethod reflection-transform-p
+    ((transform translation-transform))
   nil)
 
 
 ; Rigid transform?
-(defmethod rigid-transform?
-    ((transform <identity-transform>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
+(defmethod rigid-transform-p
+    ((transform identity-transform))
   t)
 
-(defmethod rigid-transform?
-    ((transform <translation-transform>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
+(defmethod rigid-transform-p
+    ((transform translation-transform))
   t)
 
 
 ; Even scaling transform?
-(defmethod even-scaling-transform?
-    ((transform <identity-transform>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
+(defmethod even-scaling-transform-p
+    ((transform identity-transform))
   t)
 
-(defmethod even-scaling-transform?
-    ((transform <translation-transform>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
+(defmethod even-scaling-transform-p
+    ((transform translation-transform))
   t)
 
 
 ; Scaling transform?
-(defmethod scaling-transform?
-    ((transform <identity-transform>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
+(defmethod scaling-transform-p
+    ((transform identity-transform))
   t)
 
-(defmethod scaling-transform?
-    ((transform <translation-transform>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
+(defmethod scaling-transform-p
+    ((transform translation-transform))
   t)
 
 
 ; Rectilinear transform?
-(defmethod rectilinear-transform?
-    ((transform <identity-transform>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
+(defmethod rectilinear-transform-p
+    ((transform identity-transform))
   t)
 
-(defmethod rectilinear-transform?
-    ((transform <translation-transform>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
+(defmethod rectilinear-transform-p
+    ((transform translation-transform))
   t)
 
 
 ;/ Inversion
 
 (defmethod invert-transform
-    ((transform <identity-transform>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (transform <transform>)))
+    ((transform identity-transform))
   transform)
 
 (defmethod invert-transform
-    ((transform <translation-transform>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (transform <transform>)))
-  (or (%inverse transform)
-  (progn
+    ((transform translation-transform))
       ; NB: the translations can be integers or single floats here, so this
       ; call might make either a normal or an integer translation
-      (let ((inverse (make-translation-transform (- (%tx transform)) (- (%ty transform))))) (declare (dylan-type inverse <translation-transform>)))
-      (setf (%inverse inverse) transform)
-      (setf (%inverse transform) inverse)
-      inverse)))
+  (make-translation-transform (- (%tx transform)) (- (%ty transform))))
+
+(defgeneric cache-inverse-link-p (transform))
+(defmethod cache-inverse-link-p ((tr translation-transform)) t)
+
+(defmethod invert-transform :around ((tr translation-transform))
+  (or (%inverse tr)
+      (let ((inverse (call-next-method)))
+        ;; Never link an immutable inverse back to a mutable source.
+        (when (and (typep inverse 'translation-transform) (cache-inverse-link-p tr))
+          (setf (%inverse inverse) tr))
+        (setf (%inverse tr) inverse))))
 
 
 ;/ Composition operators
 
 (defmethod compose-transforms
-    ((tr1 <identity-transform>) (tr2 <transform>)) (declare (dylan-results (transform <transform>)))
+    ((tr1 identity-transform) (tr2 transform))
   tr2)
 
 (defmethod compose-transforms
-    ((tr1 <transform>) (tr2 <identity-transform>)) (declare (dylan-results (transform <transform>)))
+    ((tr1 transform) (tr2 identity-transform))
   tr1)
 
 (defmethod compose-transforms
-    ((tr1 <identity-transform>) (tr2 <identity-transform>)) (declare (dylan-results (transform <transform>)))
-  $identity-transform)
+    ((tr1 identity-transform) (tr2 identity-transform))
+  +identity-transform+)
 
 (defmethod compose-transforms
-    ((tr1 <translation-transform>) (tr2 <translation-transform>))
- (declare (dylan-results (transform <transform>)))
+    ((tr1 translation-transform) (tr2 translation-transform))
   ; NB: the translations can be integers or single floats here
-  (let ((tx (+ (%tx tr1) (%tx tr2)))))
-  (let ((ty (+ (%ty tr1) (%ty tr2)))))
-  (make-translation-transform tx ty))
+  (let ((tx (+ (%tx tr1) (%tx tr2)))
+        (ty (+ (%ty tr1) (%ty tr2))))
+    (make-translation-transform tx ty)))
 
 (defmethod compose-transforms
-    ((tr1 <integer-translation-transform>) (tr2 <integer-translation-transform>))
- (declare (dylan-results (transform <transform>)))
-  (let ((tx (+ (%tx tr1) (%tx tr2)))))
-  (let ((ty (+ (%ty tr1) (%ty tr2)))))
-  (cond ((and (zero? tx) (zero? ty))
-    $identity-transform)
-  (t
-    (make <integer-translation-transform> :tx tx :ty ty))))
+    ((tr1 integer-translation-transform) (tr2 integer-translation-transform))
+  (let ((tx (+ (%tx tr1) (%tx tr2)))
+        (ty (+ (%ty tr1) (%ty tr2))))
+    (if (and (zerop tx) (zerop ty))
+        +identity-transform+
+        (make-instance 'integer-translation-transform :tx tx :ty ty))))
 
 
 ;/ Translation composition operators
 
 (defmethod compose-translation-with-transform
-    ((transform <identity-transform>) (tx <real>) (ty <real>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (transform <transform>)))
+    ((transform identity-transform) (tx real) (ty real))
   (make-translation-transform tx ty))
 
 (defmethod compose-translation-with-transform
-    ((transform <translation-transform>) (tx <real>) (ty <real>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (transform <transform>)))
-  (let ((tx (as <single-float> tx))))
-  (let ((ty (as <single-float> ty))))
-  (cond ((and (equal tx 0.0) (equal ty 0.0))
-    transform)
-  (t
-    (let ((tx (+ tx (%tx transform)))))
-    (let ((ty (+ ty (%ty transform)))))
-    (cond ((and (equal tx 0.0) (equal ty 0.0))
-      $identity-transform)
-    (t
-      (make-translation-transform tx ty))))))
+    ((transform translation-transform) (tx real) (ty real))
+  (let ((tx (float tx 1.0))
+        (ty (float ty 1.0)))
+    (if (and (zerop tx) (zerop ty))
+        transform
+        (make-translation-transform (+ tx (%tx transform)) (+ ty (%ty transform))))))
 
 (defmethod compose-translation-with-transform
-    ((transform <integer-translation-transform>) (tx <real>) (ty <real>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (transform <transform>)))
+    ((transform integer-translation-transform) (tx real) (ty real))
   (make-translation-transform (+ (%tx transform) tx) (+ (%ty transform) ty)))
 
 (defmethod compose-transform-with-translation
-    ((transform <transform>) (tx <real>) (ty <real>))
- (declare (dylan-results (transform <transform>)))
+    ((transform transform) (tx real) (ty real))
   (compose-transforms (make-translation-transform tx ty) transform))
 
 
 ;/ Transforming and untransforming of "spread" points
 
 (defmethod transform-position
-    ((transform <identity-transform>) (x <real>) (y <real>)) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (x <real>) (y <real>)))
+    ((transform identity-transform) (x real) (y real))
   (values x y))
 
 (defmethod transform-position
-    ((transform <translation-transform>) (x <real>) (y <real>)) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (x <real>) (y <real>)))
+    ((transform translation-transform) (x real) (y real))
   (values (+ x (%tx transform)) (+ y (%ty transform))))
 
 (defmethod transform-position
-    ((transform <integer-translation-transform>) (x <real>) (y <real>)) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (x <real>) (y <real>)))
+    ((transform integer-translation-transform) (x real) (y real))
   (values (+ x (%tx transform)) (+ y (%ty transform))))
 
 (defmethod transform-position
-    ((transform <integer-translation-transform>) (x <integer>) (y <integer>)) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (x <integer>) (y <integer>)))
+    ((transform integer-translation-transform) (x integer) (y integer))
   (values (+ x (%tx transform)) (+ y (%ty transform))))
 
 (defmethod untransform-position
-    ((transform <identity-transform>) (x <real>) (y <real>)) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (x <real>) (y <real>)))
+    ((transform identity-transform) (x real) (y real))
   (values x y))
 
 (defmethod untransform-position
-    ((transform <translation-transform>) (x <real>) (y <real>)) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (x <real>) (y <real>)))
+    ((transform translation-transform) (x real) (y real))
   (values (- x (%tx transform)) (- y (%ty transform))))
 
 (defmethod untransform-position
-    ((transform <integer-translation-transform>) (x <real>) (y <real>)) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (x <real>) (y <real>)))
+    ((transform integer-translation-transform) (x real) (y real))
   (values (- x (%tx transform)) (- y (%ty transform))))
 
 (defmethod untransform-position
-    ((transform <integer-translation-transform>) (x <integer>) (y <integer>)) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (x <integer>) (y <integer>)))
+    ((transform integer-translation-transform) (x integer) (y integer))
   (values (- x (%tx transform)) (- y (%ty transform))))
 
 
 ;/ Transforming and untransforming of distances
 
 (defmethod transform-distance
-    ((transform <identity-transform>) (dx <real>) (dy <real>)) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (x <real>) (y <real>)))
+    ((transform identity-transform) (dx real) (dy real))
   (values dx dy))
 
 (defmethod transform-distance
-    ((transform <translation-transform>) (dx <real>) (dy <real>)) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (dx <real>) (dy <real>)))
+    ((transform translation-transform) (dx real) (dy real))
   (values dx dy))
 
 (defmethod transform-distance
-    ((transform <translation-transform>) (dx <integer>) (dy <integer>)) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (dx <integer>) (dy <integer>)))
+    ((transform translation-transform) (dx integer) (dy integer))
   (values dx dy))
 
 (defmethod untransform-distance
-    ((transform <identity-transform>) (dx <real>) (dy <real>)) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (dx <real>) (dy <real>)))
+    ((transform identity-transform) (dx real) (dy real))
   (values dx dy))
 
 (defmethod untransform-distance
-    ((transform <translation-transform>) (dx <real>) (dy <real>)) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (dx <real>) (dy <real>)))
+    ((transform translation-transform) (dx real) (dy real))
   (values dx dy))
 
 (defmethod untransform-distance
-    ((transform <translation-transform>) (dx <integer>) (dy <integer>)) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (dx <integer>) (dy <integer>)))
+    ((transform translation-transform) (dx integer) (dy integer))
   (values dx dy))
 
 
 ;/ Transforming and untransforming of angles
 
 (defmethod transform-angles
-    ((transform <identity-transform>) (start-angle <real>) (end-angle <real>)) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (start-angle <real>) (end-angle <real>)))
+    ((transform identity-transform) (start-angle real) (end-angle real))
   (values start-angle end-angle))
 
 (defmethod transform-angles
-    ((transform <translation-transform>) (start-angle <real>) (end-angle <real>)) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (start-angle <real>) (end-angle <real>)))
+    ((transform translation-transform) (start-angle real) (end-angle real))
   (values start-angle end-angle))
 
 (defmethod untransform-angles
-    ((transform <identity-transform>) (start-angle <real>) (end-angle <real>)) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (start-angle <real>) (end-angle <real>)))
+    ((transform identity-transform) (start-angle real) (end-angle real))
   (values start-angle end-angle))
 
 (defmethod untransform-angles
-    ((transform <translation-transform>) (start-angle <real>) (end-angle <real>)) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (start-angle <real>) (end-angle <real>)))
+    ((transform translation-transform) (start-angle real) (end-angle real))
   (values start-angle end-angle))
 
 
 ;/ Transforming and untransforming of "spread" rectangles
 
 (defmethod transform-box
-    ((transform <identity-transform>)
-     (x1 <integer>) (y1 <integer>) (x2 <integer>) (y2 <integer>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (left <integer>) (top <integer>) (right <integer>) (bottom <integer>)))
+    ((transform identity-transform)
+     (x1 integer) (y1 integer) (x2 integer) (y2 integer))
   (values (min x1 x2) (min y1 y2)
          (max x1 x2) (max y1 y2)))
 
 (defmethod transform-box
-    ((transform <translation-transform>)
-     (x1 <integer>) (y1 <integer>) (x2 <integer>) (y2 <integer>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (left <integer>) (top <integer>) (right <integer>) (bottom <integer>)))
-  (let ((nx1 (+ x1 (%tx transform)))))
-  (let ((ny1 (+ y1 (%ty transform)))))
-  (let ((nx2 (+ x2 (%tx transform)))))
-  (let ((ny2 (+ y2 (%ty transform)))))
-  (fix-box (min nx1 nx2) (min ny1 ny2)
-          (max nx1 nx2) (max ny1 ny2)))
+    ((transform translation-transform)
+     (x1 integer) (y1 integer) (x2 integer) (y2 integer))
+  (let ((nx1 (+ x1 (%tx transform)))
+        (ny1 (+ y1 (%ty transform)))
+        (nx2 (+ x2 (%tx transform)))
+        (ny2 (+ y2 (%ty transform))))
+    (fix-box (min nx1 nx2) (min ny1 ny2)
+            (max nx1 nx2) (max ny1 ny2))))
 
 (defmethod transform-box
-    ((transform <integer-translation-transform>)
-     (x1 <integer>) (y1 <integer>) (x2 <integer>) (y2 <integer>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (left <integer>) (top <integer>)
-     (right <integer>) (bottom <integer>)))
-  (let ((nx1 (+ x1 (%tx transform)))))
-  (let ((ny1 (+ y1 (%ty transform)))))
-  (let ((nx2 (+ x2 (%tx transform)))))
-  (let ((ny2 (+ y2 (%ty transform)))))
-  (values (min nx1 nx2) (min ny1 ny2)
-         (max nx1 nx2) (max ny1 ny2)))
+    ((transform integer-translation-transform)
+     (x1 integer) (y1 integer) (x2 integer) (y2 integer))
+  (let ((nx1 (+ x1 (%tx transform)))
+        (ny1 (+ y1 (%ty transform)))
+        (nx2 (+ x2 (%tx transform)))
+        (ny2 (+ y2 (%ty transform))))
+    (values (min nx1 nx2) (min ny1 ny2)
+            (max nx1 nx2) (max ny1 ny2))))
 
 (defmethod untransform-box
-    ((transform <identity-transform>)
-     (x1 <integer>) (y1 <integer>) (x2 <integer>) (y2 <integer>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (left <integer>) (top <integer>) (right <integer>) (bottom <integer>)))
+    ((transform identity-transform)
+     (x1 integer) (y1 integer) (x2 integer) (y2 integer))
   (values (min x1 x2) (min y1 y2)
          (max x1 x2) (max y1 y2)))
 
 (defmethod untransform-box
-    ((transform <translation-transform>)
-     (x1 <integer>) (y1 <integer>) (x2 <integer>) (y2 <integer>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (left <integer>) (top <integer>) (right <integer>) (bottom <integer>)))
-  (let ((nx1 (- x1 (%tx transform)))))
-  (let ((ny1 (- y1 (%ty transform)))))
-  (let ((nx2 (- x2 (%tx transform)))))
-  (let ((ny2 (- y2 (%ty transform)))))
-  (fix-box (min nx1 nx2) (min ny1 ny2)
-          (max nx1 nx2) (max ny1 ny2)))
+    ((transform translation-transform)
+     (x1 integer) (y1 integer) (x2 integer) (y2 integer))
+  (let ((nx1 (- x1 (%tx transform)))
+        (ny1 (- y1 (%ty transform)))
+        (nx2 (- x2 (%tx transform)))
+        (ny2 (- y2 (%ty transform))))
+    (fix-box (min nx1 nx2) (min ny1 ny2)
+            (max nx1 nx2) (max ny1 ny2))))
 
 (defmethod untransform-box
-    ((transform <integer-translation-transform>)
-     (x1 <integer>) (y1 <integer>) (x2 <integer>) (y2 <integer>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (left <integer>) (top <integer>) (right <integer>) (bottom <integer>)))
-  (let ((nx1 (- x1 (%tx transform)))))
-  (let ((ny1 (- y1 (%ty transform)))))
-  (let ((nx2 (- x2 (%tx transform)))))
-  (let ((ny2 (- y2 (%ty transform)))))
-  (values (min nx1 nx2) (min ny1 ny2)
-         (max nx1 nx2) (max ny1 ny2)))
+    ((transform integer-translation-transform)
+     (x1 integer) (y1 integer) (x2 integer) (y2 integer))
+  (let ((nx1 (- x1 (%tx transform)))
+        (ny1 (- y1 (%ty transform)))
+        (nx2 (- x2 (%tx transform)))
+        (ny2 (- y2 (%ty transform))))
+    (values (min nx1 nx2) (min ny1 ny2)
+           (max nx1 nx2) (max ny1 ny2))))
 
 
 ; Transforms all of the coordinate pairs in the sequence.  This returns
 ; the original sequence if the transformation is the identity and COPY?
 ; is false, otherwise it returns a new vector containing the result.
 (defmethod transform-coordinate-sequence
-    ((transform <transform>) (coordinates <vector>) &key copy?)
- (declare (dylan-results (coordinates <vector>)))
-  (let ((length (size coordinates))) (declare (dylan-type length <integer>)))
-  (assert (even? length)
-         "Coordinate sequences must have an even number of x/y pairs")
-  (cond ((eq transform $identity-transform)
-    (cond (copy? (copy-sequence coordinates)) (t coordinates)))
-  (t
-    (let ((result (make <simple-vector> :size length))))
-    (transform-coordinates-into! transform coordinates result))))
+    ((transform transform) (coordinates vector) &key copy)
+  (let ((length (coordinate-count coordinates)))
+    (if (eq transform +identity-transform+)
+        (if copy (copy-seq coordinates) coordinates)
+        (let ((result (make-array length)))
+          (transform-coordinates-into! transform coordinates result)))))
 
 (defmethod transform-coordinate-sequence
-    ((transform <transform>) (coordinates <sequence>) &key copy?)
- (declare (dylan-results (coordinates <vector>)))
-  (ignore copy?)
-  (let ((length (size coordinates))) (declare (dylan-type length <integer>)))
-  (assert (even? length)
-         "Coordinate sequences must have an even number of x/y pairs")
-  (let ((result (as <simple-vector> coordinates))))
-  (cond ((eq transform $identity-transform)
-    result)
-  (t
-    (transform-coordinates-into! transform result result))))
+    ((transform transform) (coordinates sequence) &key copy)
+  (declare (ignore copy))
+  (coordinate-count coordinates)
+  (let ((result (coerce coordinates 'simple-vector)))
+    (if (eq transform +identity-transform+)
+        result
+        (transform-coordinates-into! transform result result))))
 
 (defmethod transform-coordinates-into!
-    ((transform <transform>) (coordinates <vector>) (result <vector>))
- (declare (dylan-results (result <vector>)))
+    ((transform transform) (coordinates vector) (result vector))
   ; Inline 'do-coordinates' for speed...
-  (let ((ncoords (size coordinates))) (declare (dylan-type ncoords <integer>)))
-  (without-bounds-checks
-    (loop for i :: <integer> = 0 then i + 2 ,
-         :until i = ncoords do
-      (let ((x (aref coordinates i))))
-      (let ((y (aref coordinates (+ i 1)))))
-      (transform-coordinates! transform x y)
-      (setf (aref result i) x)
-      (setf (aref result (+ i 1)) y)))
+  (let ((ncoords (coordinate-count coordinates)))
+    (when (< (length result) ncoords) (error "Coordinate destination too short."))
+    (loop for i from 0 below ncoords by 2 do
+      (let ((x (aref coordinates i))
+            (y (aref coordinates (+ i 1))))
+        (transform-coordinates! transform x y)
+        (setf (aref result i) x)
+        (setf (aref result (+ i 1)) y))))
   result)
 
 
 ;/ Mutable integer translation transforms
 
-(defgeneric make-translation-transform-into!
-    ((tx <real>) (ty <real>) (into <transform>)))
- (=> into :: <transform>)
-(defgeneric compose-transform-into!
-    ((transform <transform>) (into <transform>)))
- (=> into :: <transform>)
-(defgeneric compose-translation-into!
-    ((x <real>) (y <real>) (into <transform>)))
- (=> into :: <transform>)
+(defgeneric make-translation-transform-into! (tx ty into))
+(defgeneric compose-transform-into! (transform into))
+(defgeneric compose-translation-into! (tx ty into))
 
 
-(defclass <mutable-translation-transform> (<integer-translation-transform>) () (declare (dylan-modifiers sealed)))
-
-(define-domain make sealed singleton (<mutable-translation-transform>))
-(define-domain initialize sealed <mutable-translation-transform>)
+(defclass mutable-translation-transform (integer-translation-transform) ())
+(defmethod cache-inverse-link-p ((tr mutable-translation-transform)) nil)
 
 
 (defmethod make-translation-transform-into!
-    ((tx <real>) (ty <real>) (into <transform>)) (declare (dylan-results (into <transform>)))
-  (cond ((and (integral? tx) (integral? ty))
-    (make <mutable-translation-transform>
+    ((tx real) (ty real) (into transform))
+  (cond ((and (integral-coordinate-p tx) (integral-coordinate-p ty))
+    (make-instance 'mutable-translation-transform
          :tx (truncate tx) :ty (truncate ty)))
   (t
     (make-translation-transform tx ty))))
 
 (defmethod make-translation-transform-into!
-    ((tx <integer>) (ty <integer>) (into <mutable-translation-transform>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (into <mutable-translation-transform>)))
+    ((tx integer) (ty integer) (into mutable-translation-transform))
   (setf (%tx into) tx)
   (setf (%ty into) ty)
   (setf (%inverse into) nil)
@@ -633,18 +523,15 @@
 
 
 (defmethod compose-transform-into!
-    ((transform <transform>) (into <transform>))
- (declare (dylan-results (into <transform>)))
+    ((transform transform) (into transform))
   (compose-transforms transform into))
 
 (defmethod compose-transform-into!
-    ((transform <identity-transform>) (into <transform>))
- (declare (dylan-results (into <transform>)))
+    ((transform identity-transform) (into transform))
   into)
 
 (defmethod compose-transform-into!
-    ((transform <integer-translation-transform>) (into <mutable-translation-transform>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (into <mutable-translation-transform>)))
+    ((transform integer-translation-transform) (into mutable-translation-transform))
   (setf (%tx into) (+ (%tx into) (%tx transform)))
   (setf (%ty into) (+ (%ty into) (%ty transform)))
   (setf (%inverse into) nil)
@@ -652,14 +539,12 @@
 
 
 (defmethod compose-translation-into!
-    ((tx <real>) (ty <real>) (into <transform>))
- (declare (dylan-results (into <transform>)))
+    ((tx real) (ty real) (into transform))
   (compose-translation-with-transform into tx ty))
 
 (defmethod compose-translation-into!
-    ((tx <real>) (ty <real>) (into <mutable-translation-transform>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (into <transform>)))
-  (cond ((and (integral? tx) (integral? ty))
+    ((tx real) (ty real) (into mutable-translation-transform))
+  (cond ((and (integral-coordinate-p tx) (integral-coordinate-p ty))
     (setf (%tx into) (+ (%tx into) (truncate tx)))
     (setf (%ty into) (+ (%ty into) (truncate ty)))
     (setf (%inverse into) nil)

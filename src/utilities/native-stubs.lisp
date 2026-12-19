@@ -6,5 +6,8 @@
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
 ;---*** Need a way to cheaply get the current time in microseconds
-(defmethod get-internal-real-time ()
-  10000)
+(in-package #:cluim)
+
+(defun internal-real-time-microseconds ()
+  "Return elapsed real time in microseconds, at the resolution of the Lisp clock."
+  (values (floor (* (get-internal-real-time) 1000000) internal-time-units-per-second)))

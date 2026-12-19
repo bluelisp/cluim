@@ -5,17 +5,6 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-module duim-graphing
-  create <bar-chart> ,
-         <bar-chart-pane>
 
-  create <bar> ,
-         <bar-pane> ,
-         bar-scaling , bar-scaling-setter ,
-         bar-minor-size , bar-minor-size-setter ,
-         bar-spacing , bar-spacing-setter)
-
-(define-module duim-graphing-internals
-  use common-dylan
-  use duim-internals
-  use duim-graphing)
+; The library file declares the package and its public interface.
+(in-package #:cluim.graphing)

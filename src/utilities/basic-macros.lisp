@@ -7,143 +7,117 @@
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
 ;/ First some generally useful macros...
 
-(define-macro swap!
-  (dylan-brace (swap! ? place1:expression ? place2:expression))
-    => (dylan-brace (progn
-           (let ((_value ?))) place1
-           ? (setf place1 ?) place2
-           ? (setf place2 _value))))
+(in-package #:cluim)
+
+(export '(swap! inc! dec! min! max! destructuring-let push! pop!
+          with-restart simple-restart-loop
+          with-abort-restart with-abort-restart-loop
+          with-stack-list evacuate-list with-stack-vector evacuate-vector
+          with-stack-object evacuate-object define-thread-slot destroy-thread))
+
+(defmacro swap! (place1 place2 &environment environment)
+  "Exchange two single-valued places once, returning the old first value."
+  (multiple-value-bind (vars1 forms1 stores1 write1 read1)
+      (get-setf-expansion place1 environment)
+    (multiple-value-bind (vars2 forms2 stores2 write2 read2)
+        (get-setf-expansion place2 environment)
+      (destructuring-bind (first) stores1
+        (destructuring-bind (second) stores2
+          `(let* (,@(mapcar #'list vars1 forms1) (,second ,read1)
+                  ,@(mapcar #'list vars2 forms2) (,first ,read2))
+             ,write1
+             ,write2
+             ,second))))))
 
 
-(define-macro inc!
-  (dylan-brace (inc! ? place:expression ? dx:expression))
-    => (dylan-brace ? (setf place ?) (+ place ?) dx)
-  (dylan-brace (inc! ? place:expression))
-    => (dylan-brace ? (setf place ?) (+ place 1)))
+(defmacro inc! (place &optional (dx 1))
+  `(incf ,place ,dx))
 
-(define-macro dec!
-  (dylan-brace (dec! ? place:expression ? dx:expression))
-    => (dylan-brace ? (setf place ?) (- place ?) dx)
-  (dylan-brace (dec! ? place:expression))
-    => (dylan-brace ? (setf place ?) (- place 1)))
+(defmacro dec! (place &optional (dx 1))
+  `(decf ,place ,dx))
 
 
-(define-macro min!
-  (dylan-brace (min! ? place:expression ? others:*))
-    => (dylan-brace ? (setf place (min ? place ? others))))
+(define-modify-macro min! (&rest others) min)
 
-(define-macro max!
-  (dylan-brace (max! ? place:expression ? others:*))
-    => (dylan-brace ? (setf place (max ? place ? others))))
+(define-modify-macro max! (&rest others) max)
 
 
-(define-macro destructuring-let
-  (dylan-brace (destructuring-let (equal (values ? pattern:*) ?) value:expression ? : body))
-    => (dylan-brace (progn
-           (let ((_destructuring-let-body (lambda (? pattern) ? body))))
-           (apply _destructuring-let-body ? value))))
+(defmacro destructuring-let ((pattern value) &body body)
+  `(destructuring-bind ,pattern (coerce ,value 'list)
+     ,@body))
 
 
 ; 'push!' and 'pop!' are intended to be called only on lists
-(define-macro push!
-  (dylan-brace (push! ? list:expression ? item:expression))
-    => (dylan-brace ? (setf list (add! ? list ? item))))
+(defun prepend-item (list item)
+  (check-type list list)
+  (cons item list))
 
-(define-macro pop!
-  (dylan-brace (pop! ? list:expression))
-    => (dylan-brace (progn
-           (let ((_result (head ? list))))
-           ? (setf list (tail ? list))
-           _result)))
+(define-modify-macro push! (item) prepend-item)
+
+(defmacro pop! (list)
+  `(pop ,list))
 
 
 ;/ Conditions and restarts
 
-(define-macro with-restart
-  (dylan-brace (with-restart ? condition:expression &rest ? initargs:*
-      ? : body))
-    => (dylan-brace (block
-           ? body
-         (dylan-exception ? condition , :init-arguments vector (? initargs)
-           (values nil t)))))
+(defmacro with-restart ((name &rest options) &body body)
+  "Establish a zero-argument restart with RESTART-CASE options."
+  `(restart-case (progn ,@body)
+     (,name () ,@options (values nil t))))
 
-(define-macro with-simple-restart
-  (dylan-brace (with-simple-restart ? format-string:expression ? format-args:*
-      ? : body))
-    => (dylan-brace (with-restart <simple-restart>
-                       :format-string ? format-string
-                       :format-arguments (vector ? format-args)
-           ? body)))
+; CL:WITH-SIMPLE-RESTART supplies the formatted report and the same two
+; exit values. Give each loop a name so nested loops can be left separately.
+(defmacro simple-restart-loop ((name format-string &rest format-args) &body body)
+  `(with-simple-restart (,name ,format-string ,@format-args)
+     (loop do (progn ,@body))))
 
-(define-macro simple-restart-loop
-  (dylan-brace (simple-restart-loop ? format-string:expression ? format-args:*
-      ? : body))
-    => (dylan-brace (with-simple-restart ? format-string ? format-args
-           (loop while t do
-             ? body))))
+(defmacro with-abort-restart (&body body)
+  `(with-restart (abort :report "Abort the current operation.")
+     ,@body))
 
-(define-macro with-abort-restart
-  (dylan-brace (with-abort-restart
-      ? : body))
-  =>
-  (dylan-brace (block
-      ? body
-    (dylan-exception <abort>
-      (values nil t)))))
-
-(define-macro with-abort-restart-loop
-  (dylan-brace (with-abort-restart-loop ? format-string:expression ? format-args:*
-      ? : body))
-  =>
-  (dylan-brace (with-simple-restart ? format-string ? format-args
-      (loop while t do
-        (with-abort-restart
-          ? body)))))
+(defmacro with-abort-restart-loop ((name format-string &rest format-args) &body body)
+  `(simple-restart-loop (,name ,format-string ,@format-args)
+     (with-abort-restart
+       ,@body)))
 
 
 ;/--- Declarations :-(
 
-(defun dynamic-extent (&rest args) (declare (dylan-modifiers inline)) (declare (dylan-results))
-  args
-  nil)
+; Use CL:DYNAMIC-EXTENT in a declaration, not a call after the binding.
 
 
 ;/--- Stack allocation
 
-(define-macro with-stack-list
-  (dylan-brace (with-stack-list ? : (equal name ?) elements:* ? : body))
-    => (dylan-brace (progn
-           (let ((? nil))) name :: (equal <list> (list ? elements))
-           ? body))
- :elements
-  (dylan-brace) => (dylan-brace)
-  (dylan-brace ? : expression ...) => (dylan-brace ? expression ...))
+(defmacro with-stack-list ((name &rest elements) &body body)
+  "Bind a temporary list. Evacuate its spine before retaining it."
+  `(let ((,name (list ,@elements)))
+     (declare (dynamic-extent ,name))
+     ,@body))
 
-(defun evacuate-list (_list) (declare (dylan-modifiers inline)) (declare (dylan-results _list))
-  _list)
+(defun evacuate-list (list)
+  (copy-list list))
 
 
-(define-macro with-stack-vector
-  (dylan-brace (with-stack-vector ? : (equal name ?) elements:* ? : body))
-    => (dylan-brace (progn
-           (let ((? nil))) name :: (equal <simple-object-vector> (vector ? elements))
-           ? body))
- :elements
-  (dylan-brace) => (dylan-brace)
-  (dylan-brace ? : expression ...) => (dylan-brace ? expression ...))
+(defmacro with-stack-vector ((name &rest elements) &body body)
+  "Bind a temporary vector. Evacuate it before retaining it."
+  `(let ((,name (vector ,@elements)))
+     (declare (dynamic-extent ,name))
+     ,@body))
 
-(defun evacuate-vector (_vector) (declare (dylan-modifiers inline)) (declare (dylan-results _vector))
-  _vector)
+(defun evacuate-vector (vector)
+  (check-type vector vector)
+  (copy-seq vector))
 
 
-(define-macro with-stack-object
-  (dylan-brace (with-stack-object ? : name :: ? type:expression &rest ? initargs:* ? : body))
-    => (dylan-brace (progn
-           (let ((? nil))) name :: ? (equal type (make ? type ? initargs))
-           ? body)))
+; Arbitrary CLOS instances cannot be copied portably. As in DUIM, give
+; them indefinite extent so evacuation preserves their identity.
+(defmacro with-stack-object ((name class &rest initargs) &body body)
+  `(let ((,name (make-instance ,class ,@initargs)))
+     ,@body))
 
-(defun evacuate-object (_object) (declare (dylan-modifiers inline)) (declare (dylan-results _object))
-  _object)
+(defun evacuate-object (object)
+  (check-type object standard-object)
+  object)
 
 
 ;/ Additional thread support
@@ -151,23 +125,27 @@
 ; Per-thread (i.e., dynamically bindable) slots
 ;--- It would be nice if Threads did this natively...
 ;---*** WEBSTER 9000 BUG: Defining the method as inline kills the compiler!
-(define-macro thread-slot-definer
-  (dylan-brace define thread-slot ? : name :: ? type:expression of ? class:expression)
-    => (dylan-brace define #| inline |# (local-method ? (name) ## (funcall "-dynamic-binder"
-             new :: ? type continuation :: <function> object :: ? class) (=> &rest values)
-           (let ((old (? object)))) name
-           (block
-             (? object) (setf name new)
-             (continuation)
-           (dylan-cleanup
-             (? object) (setf name old)))))
-  (dylan-brace define thread-slot ? : name :: ? type:expression)
-    => (dylan-brace define thread-slot ? name :: ? type of <object>)
-  (dylan-brace define thread-slot ? : name of ? class:expression)
-    => (dylan-brace define thread-slot ? name :: <object> of ? class)
-  (dylan-brace define thread-slot ? : name)
-    => (dylan-brace define thread-slot ? name :: <object> of <object>))
+(defmacro define-thread-slot (name &key (type t) (class t))
+  "Define NAME-DYNAMIC-BINDER (new continuation object) for an accessor.
+As in DUIM, a shared object requires external synchronization."
+  (let ((binder (intern (format nil "~A-DYNAMIC-BINDER" name) *package*)))
+    `(defmethod #| inline |# ,binder (new continuation (object ,class))
+       (check-type new ,type)
+       (let ((old (,name object)))
+         (unwind-protect
+              (progn
+                (setf (,name object) new)
+                (funcall continuation))
+           (setf (,name object) old))))))
 
 ;--- Why Tony won't provide this is beyond me...
-(defmethod destroy-thread (thread)
-  nil)
+(defgeneric destroy-thread (thread)
+  (:documentation "Request termination of a native worker thread."))
+
+#+sb-thread
+(defmethod destroy-thread ((thread sb-thread:thread))
+  (sb-thread:terminate-thread thread))
+
+#+ccl
+(defmethod destroy-thread ((thread ccl:process))
+  (ccl:process-kill thread))

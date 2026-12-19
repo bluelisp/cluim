@@ -5,26 +5,25 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim.examples)
+
 ;/ Group box handling
 
-(define-frame <group-box-frame> <simple-frame>
-  pane (first-layout frame)
-    (vertically :spacing 4
-      (labelling "Color Type:")
-        (make <check-box> :items (list "Color" "Monochrome")))
-      (labelling "Color:")
-        (make <check-box> :items (list "Red" "Green" "Blue")))
-    end
-  pane (second-layout frame)
-    (labelling "Text:")
-      (make <text-field>)
-    end
-  pane (main-layout frame)
-    (vertically :spacing 5
-      (grouping "Colors:") (first-layout frame))
-      (grouping "Text:") (second-layout frame) end
-    end
-  (layout frame) (main-layout frame)
-end frame <group-box-frame>
+(define-frame group-box-frame (simple-frame)
+  (:pane (first-layout frame)
+    (vertically (:spacing 4)
+      (labelling ("Color Type:")
+        (make-instance 'check-box-pane :items #("Color" "Monochrome")))
+      (labelling ("Color:")
+        (make-instance 'check-box-pane :items #("Red" "Green" "Blue")))))
+  (:pane (second-layout frame)
+    (labelling ("Text:")
+      (make-instance 'text-field)))
+  (:pane (main-layout frame)
+    (vertically (:spacing 5)
+      (grouping ("Colors:") (first-layout frame))
+      (grouping ("Text:")   (second-layout frame))))
+  (:layout (frame) (main-layout frame)))
 
-(install-example <group-box-frame> "Group Boxes")
+(install-example 'group-box-frame "Group Boxes")

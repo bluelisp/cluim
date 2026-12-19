@@ -5,117 +5,123 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim)
+
+(export '(+largest-coordinate+ +smallest-coordinate+ fix-coordinate fix-box
+          do-coordinates do-endpoint-coordinates spread-point-sequence translate-coordinate-sequence!
+          transform-coordinates! transform-distances! translate-coordinates!
+          fix-coordinates! with-device-coordinates with-device-distances
+          convert-to-device-coordinates! convert-to-device-distances!))
+
 ;/ Coordinate hacking
 
-(defconstant $largest-coordinate $maximum-integer (declare (dylan-type $largest-coordinate <integer>)))
-(defconstant $smallest-coordinate $minimum-integer (declare (dylan-type $smallest-coordinate <integer>)))
+(defconstant +largest-coordinate+ most-positive-fixnum)
+(defconstant +smallest-coordinate+ most-negative-fixnum)
 
 ; Coerce a coordinate to an integer
+(declaim (inline fix-coordinate fix-box))
 (defun fix-coordinate
-    ((x <real>)) (declare (dylan-modifiers inline)) (declare (dylan-results (x <integer>)))
-  (truncate x))
+    (x)
+  (values (truncate x)))
 
 (defun fix-box
-    ((left <real>) (top <real>) (right <real>) (bottom <real>)) (declare (dylan-modifiers inline))
- (declare (dylan-results (left <integer>) (top <integer>) (right <integer>) (bottom <integer>)))
+    (left top right bottom)
   (values (floor left) (floor top) (ceiling right) (ceiling bottom)))
 
 
 ;/ Transforming positions and distances
 
+(defun coordinate-count (sequence &optional (stride 2))
+  (let ((n (length sequence)))
+    (unless (zerop (mod n stride)) (error "Expected groups of ~D coordinates; got ~D." stride n))
+    n))
+
+;;; Coordinate macros operate on pairs of SETF places. Capture subforms once,
+;;; and read both original values before writing either member of a pair.
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun expand-coordinate-pairs (operation transform places floorp environment)
+    (unless (evenp (length places)) (error "Expected pairs of coordinate places."))
+    (unless places (return-from expand-coordinate-pairs '(values)))
+    ;; TRANSFORM-* binds a compound expression once; CONVERT-TO-DEVICE-*
+    ;; evaluates it for each pair, just before reading the two places.
+    (let* ((once (and (not floorp) (not (symbolp transform))))
+           (tr (if once (gensym "TRANSFORM") transform)))
+      `(let (,@(when once `((,tr ,transform))))
+         ,@(loop for (x y) on places by #'cddr collect
+             (multiple-value-bind (xt xv xs xwrite xread) (get-setf-expansion x environment)
+               (multiple-value-bind (yt yv ys ywrite yread) (get-setf-expansion y environment)
+                 (unless (= 1 (length xs) (length ys)) (error "Expected single-valued places."))
+                 (let ((map (gensym "TRANSFORM")) (old-x (gensym "X")))
+                   `(let* ((,map ,tr)
+                           ,@(mapcar #'list xt xv) (,old-x ,xread)
+                           ,@(mapcar #'list yt yv))
+                      (multiple-value-bind (,@xs ,@ys) (,operation ,map ,old-x ,yread)
+                        ,@(when floorp `((setq ,(car xs) (floor ,(car xs)))))
+                        ,xwrite
+                        ,@(when floorp `((setq ,(car ys) (floor ,(car ys)))))
+                        ,ywrite))))))
+         (values)))))
+
 ; Translate the coordinate pairs by dx/dy
 ; translate-coordinates!(dx, dy, x1, y1, x2, y2, ...);
-(define-macro translate-coordinates!
-  (dylan-brace (translate-coordinates! ? dx:expression ? dy:expression))
-    => (dylan-brace)
-  (dylan-brace (translate-coordinates!
-      ? dx:expression ? dy:expression ? x:expression ? y:expression ? more:*))
-    => (dylan-brace ? (setf x ?) (+ x ?) dx
-         ? (setf y ?) (+ y ?) dy
-         (translate-coordinates! ? dx ? dy ? more)))
+(defmacro translate-coordinates! (dx dy &rest places)
+  (unless (evenp (length places)) (error "Expected pairs of coordinate places."))
+  `(progn ,@(loop for (x y) on places by #'cddr
+                  append `((incf ,x ,dx) (incf ,y ,dy)))
+          (values)))
+
+(defgeneric translate-coordinate-sequence! (dx dy coords))
 
 (defmethod translate-coordinate-sequence!
-    (dx dy (coords <sequence>)) (declare (dylan-results (coords <sequence>)))
-  (unless (and (zero? dx) (zero? dy))
-    (let ((ncoords (size coords))) (declare (dylan-type ncoords <integer>)))
-    (without-bounds-checks
-      (loop for i :: <integer> from 0 below ncoords by 2 do
-        (setf (aref coords (+ i 0)) (+ (aref coords (+ i 0)) dx))
-        (setf (aref coords (+ i 1)) (+ (aref coords (+ i 1)) dy)))))
+    (dx dy (coords sequence))
+  (unless (and (zerop dx) (zerop dy))
+    (let ((ncoords (coordinate-count coords)))
+      (loop for i from 0 below ncoords by 2 do
+        (incf (elt coords i) dx)
+        (incf (elt coords (+ i 1)) dy))))
+  coords)
+
+;; SIMPLE-VECTOR is a type, not a portable CLOS specializer. AREF works
+;; for simple and specialized vectors; LENGTH respects fill pointers.
+(defmethod translate-coordinate-sequence!
+    (dx dy (coords vector))
+  (unless (and (zerop dx) (zerop dy))
+    (let ((ncoords (coordinate-count coords)))
+      (loop for i from 0 below ncoords by 2 do
+        (incf (aref coords i) dx)
+        (incf (aref coords (+ i 1)) dy))))
   coords)
 
 (defmethod translate-coordinate-sequence!
-    (dx dy (coords <simple-object-vector>)) (declare (dylan-results (coords <simple-object-vector>)))
-  (unless (and (zero? dx) (zero? dy))
-    (let ((ncoords (size coords))) (declare (dylan-type ncoords <integer>)))
-    (without-bounds-checks
-      (loop for i :: <integer> from 0 below ncoords by 2 do
-        (setf (aref coords (+ i 0)) (+ (aref coords (+ i 0)) dx))
-        (setf (aref coords (+ i 1)) (+ (aref coords (+ i 1)) dy)))))
-  coords)
-
-(defmethod translate-coordinate-sequence!
-    (dx dy (coords <list>)) (declare (dylan-results (coords <list>)))
-  (unless (and (zero? dx) (zero? dy))
-    (let ((new-coords coords)))
-    (loop while (not (empty? new-coords)) do
-      (setf (head new-coords) (+ (head new-coords) dx))
-      (pop! new-coords)
-      (setf (head new-coords) (+ (head new-coords) dy))
-      (pop! new-coords)))
+    (dx dy (coords list))
+  (unless (and (zerop dx) (zerop dy))
+    (coordinate-count coords)
+    (loop for new-coords on coords by #'cddr do
+      (incf (car new-coords) dx)
+      (incf (cadr new-coords) dy)))
   coords)
 
 ; Apply a general transformation to the coordinate pairs
 ; transform-coordinates!(transform, x1, y1, x2, y2, ...);
-(define-macro transform-coordinates!
-  (dylan-brace (transform-coordinates! ? transform:expression))
-    => (dylan-brace)
-  (dylan-brace (transform-coordinates!
-      ? transform:variable ? x:expression ? y:expression ? more:*))
-    => (dylan-brace (equal (let _x _y) (transform-position ? transform ? x ? y))
-         ? (setf x _x)
-         ? (setf y _y)
-         (transform-coordinates! ? transform ? more))
-  (dylan-brace (transform-coordinates!
-      ? transform:expression ? x:expression ? y:expression ? more:*))
-    => (dylan-brace let (equal _transform ?) transform
-         (equal (let _x _y) (transform-position _transform ? x ? y))
-         ? (setf x _x)
-         ? (setf y _y)
-         (transform-coordinates! _transform ? more)))
+(defmacro transform-coordinates! (transform &rest places &environment env)
+  (expand-coordinate-pairs 'transform-position transform places nil env))
 
 ; Apply a general transformation to the dx/dy pairs
 ; transform-distances!(transform, dx1, dy1, dx2, dy2, ...);
-(define-macro transform-distances!
-  (dylan-brace (transform-distances! ? transform:expression))
-    => (dylan-brace)
-  (dylan-brace (transform-distances!
-      ? transform:variable ? dx:expression ? dy:expression ? more:*))
-    => (dylan-brace (equal (let _dx _dy) (transform-distance ? transform ? dx ? dy))
-         ? (setf dx _dx)
-         ? (setf dy _dy)
-         (transform-distances! ? transform ? more))
-  (dylan-brace (transform-distances!
-      ? transform:expression ? dx:expression ? dy:expression ? more:*))
-    => (dylan-brace let (equal _transform ?) transform
-         (equal (let _dx _dy) (transform-distance _transform ? dx ? dy))
-         ? (setf dx _dx)
-         ? (setf dy _dy)
-         (transform-distances! _transform ? more)))
+(defmacro transform-distances! (transform &rest places &environment env)
+  (expand-coordinate-pairs 'transform-distance transform places nil env))
 
 
 ;/ Fixing coordinates and distances
 
 ; fix-coordinates!(x1, y1, x2, y2, ...);
 ; Side-effects x1, y1, ...
-(define-macro fix-coordinates!
-  (dylan-brace (fix-coordinates! ? x:expression ? y:expression))
-    => (dylan-brace ? (setf x (floor ? x))
-         ? (setf y (floor ? y)))
-  (dylan-brace (fix-coordinates! ? x:expression ? y:expression ? more:*))
-    => (dylan-brace ? (setf x (floor ? x))
-         ? (setf y (floor ? y))
-         (fix-coordinates! ? more)))
+(defmacro fix-coordinates! (&rest places)
+  (unless (and places (evenp (length places))) (error "Expected pairs of coordinates."))
+  `(progn ,@(loop for place in places collect `(floor-coordinate! ,place))))
+
+(define-modify-macro floor-coordinate! () floor)
 
 
 ;/ Device transformations
@@ -123,128 +129,107 @@
 ; Use this in preference to 'convert-to-device-coordinates!', since it
 ; the coordinates to device coordinates having tighter type declarations
 ; with-device-coordinates (transform, x1, y1, x2, y2, ...) body end;
-(define-macro with-device-coordinates
-  (dylan-brace (with-device-coordinates ? transform:expression
-      ? : body))
-    => (dylan-brace ? body)
-  (dylan-brace (with-device-coordinates ? transform:expression ? x:name ? y:name ? more:*
-      ? : body))
-    => (dylan-brace (progn
-           (multiple-value-bind (? (x <integer>) ? (y <integer>)) (cond ((values ? (eq transform $identity-transform))        (funcall ; for speed...
-                 values (floor ? x) (floor ? y)))
-               (t
-                 (multiple-value-bind (_x _y) (transform-position ? transform ? x ? y))
-                 (values (floor _x) (floor _y)))))
-           (with-device-coordinates ? transform ? more
-             ? body))))
+(defmacro with-device-coordinates ((transform &rest names) &body body)
+  (unless (and (evenp (length names)) (every #'symbolp names))
+    (error "Expected pairs of coordinate names."))
+  (if (null names)
+      `(locally ,@body)
+      (destructuring-bind (x y &rest more) names
+        `(multiple-value-bind (,x ,y)
+             (if (eq ,transform +identity-transform+)        ; for speed...
+                 (values (floor ,x) (floor ,y))
+                 (multiple-value-bind (u v) (transform-position ,transform ,x ,y)
+                   (values (floor u) (floor v))))
+           (declare (type integer ,x ,y))
+           (with-device-coordinates (,transform ,@more) ,@body)))))
 
 ; with-device-distances (transform, dx1, dy1, dx2, dy2, ...) body end;
-(define-macro with-device-distances
-  (dylan-brace (with-device-distances ? transform:expression
-      ? : body))
-    => (dylan-brace ? body)
-  (dylan-brace (with-device-distances ? transform:expression ? dx:name ? dy:name ? more:*
-      ? : body))
-    => (dylan-brace (progn
-           (multiple-value-bind (? (dx <integer>) ? (dy <integer>)) (cond ((values ? (eq transform $identity-transform))        (funcall ; for speed...
-                 values (floor ? dx) (floor ? dy)))
-               (t
-                 (multiple-value-bind (_dx _dy) (transform-distance ? transform ? dx ? dy))
-                 (values (floor _dx) (floor _dy)))))
-           (with-device-distances ? transform ? more
-             ? body))))
+(defmacro with-device-distances ((transform &rest names) &body body)
+  (unless (and (evenp (length names)) (every #'symbolp names))
+    (error "Expected pairs of coordinate names."))
+  (if (null names)
+      `(locally ,@body)
+      (destructuring-bind (x y &rest more) names
+        `(multiple-value-bind (,x ,y)
+             (if (eq ,transform +identity-transform+)        ; for speed...
+                 (values (floor ,x) (floor ,y))
+                 (multiple-value-bind (u v) (transform-distance ,transform ,x ,y)
+                   (values (floor u) (floor v))))
+           (declare (type integer ,x ,y))
+           (with-device-distances (,transform ,@more) ,@body)))))
 
 
 ; convert-to-device-coordinates!(transform, x1, y1, x2, y2, ...);
-(define-macro convert-to-device-coordinates!
-  (dylan-brace (convert-to-device-coordinates! ? transform:expression))
-    => (dylan-brace)
-  (dylan-brace (convert-to-device-coordinates!
-      ? transform:expression ? x:expression ? y:expression ? more:*))
-    => (dylan-brace (equal (let _x _y) (transform-position ? transform ? x ? y))
-         ? (setf x (floor _x))
-         ? (setf y (floor _y))
-         (convert-to-device-coordinates! ? transform ? more)))
+(defmacro convert-to-device-coordinates! (transform &rest places &environment env)
+  (expand-coordinate-pairs 'transform-position transform places t env))
 
 ; convert-to-device-distances!(transform, dx1, dy1, dx2, dy2, ...);
-(define-macro convert-to-device-distances!
-  (dylan-brace (convert-to-device-distances! ? transform:expression))
-    => (dylan-brace)
-  (dylan-brace (convert-to-device-distances!
-      ? transform:expression ? dx:expression ? dy:expression ? more:*))
-    => (dylan-brace (equal (let _dx _dy) (transform-distance ? transform ? dx ? dy))
-         ? (setf dx (floor _dx))
-         ? (setf dy (floor _dy))
-         (convert-to-device-distances! ? transform ? more)))
+(defmacro convert-to-device-distances! (transform &rest places &environment env)
+  (expand-coordinate-pairs 'transform-distance transform places t env))
 
 
 ;/ Mapping over coordinate sequences
 
-(defmethod do-coordinates
-    ((function <function>) (coordinates <sequence>)) (declare (dylan-results))
-  (dynamic-extent function)
-  (let ((ncoords (size coordinates))) (declare (dylan-type ncoords <integer>)))
-  (without-bounds-checks
-    (loop for i :: <integer> = 0 then i + 2 ,
-         :until i >= ncoords do
-      (function (aref coordinates i) (aref coordinates (+ i 1))))))
+(defgeneric do-coordinates (function coordinates))
 
 (defmethod do-coordinates
-    ((function <function>) (coordinates <simple-object-vector>)) (declare (dylan-results))
-  (dynamic-extent function)
-  (let ((ncoords (size coordinates))) (declare (dylan-type ncoords <integer>)))
-  (without-bounds-checks
-    (loop for i :: <integer> = 0 then i + 2 ,
-         :until i >= ncoords do
-      (function (aref coordinates i) (aref coordinates (+ i 1))))))
+    ((function function) (coordinates sequence))
+  (declare (dynamic-extent function))
+  (let ((ncoords (coordinate-count coordinates 2)))
+    (loop for i from 0 below ncoords by 2 do
+      (funcall function (elt coordinates i) (elt coordinates (+ i 1)))))
+  (values))
 
 (defmethod do-coordinates
-    ((function <function>) (coordinates <list>)) (declare (dylan-results))
-  (dynamic-extent function)
-  (loop until (empty? coordinates) do
-    (let ((x (pop! coordinates))))
-    (let ((y (pop! coordinates))))
-    (function x y)))
+    ((function function) (coordinates vector))
+  (declare (dynamic-extent function))
+  (let ((ncoords (coordinate-count coordinates 2)))
+    (loop for i from 0 below ncoords by 2 do
+      (funcall function (aref coordinates i) (aref coordinates (+ i 1)))))
+  (values))
+
+(defmethod do-coordinates
+    ((function function) (coordinates list))
+  (declare (dynamic-extent function))
+  (coordinate-count coordinates 2)
+  (loop for (x y) on coordinates by #'cddr do
+    (funcall function x y))
+  (values))
 
 
-(defmethod do-endpoint-coordinates
-    ((function <function>) (coordinates <vector>)) (declare (dylan-results))
-  (dynamic-extent function)
-  (let ((ncoords (size coordinates))) (declare (dylan-type ncoords <integer>)))
-  (without-bounds-checks
-    (loop for i :: <integer> = 0 then i + 4 ,
-         :until i >= ncoords do
-      (function (aref coordinates i) (aref coordinates (+ i 1))
-               (aref coordinates (+ i 2)) (aref coordinates (+ i 3))))))
-
-(defmethod do-endpoint-coordinates
-    ((function <function>) (coordinates <simple-object-vector>)) (declare (dylan-results))
-  (dynamic-extent function)
-  (let ((ncoords (size coordinates))) (declare (dylan-type ncoords <integer>)))
-  (without-bounds-checks
-    (loop for i :: <integer> = 0 then i + 4 ,
-         :until i >= ncoords do
-      (function (aref coordinates i) (aref coordinates (+ i 1))
-               (aref coordinates (+ i 2)) (aref coordinates (+ i 3))))))
+(defgeneric do-endpoint-coordinates (function coordinates))
 
 (defmethod do-endpoint-coordinates
-    ((function <function>) (coordinates <list>)) (declare (dylan-results))
-  (dynamic-extent function)
-  (loop until (empty? coordinates) do
-    (let ((x1 (pop! coordinates))))
-    (let ((y1 (pop! coordinates))))
-    (let ((x2 (pop! coordinates))))
-    (let ((y2 (pop! coordinates))))
-    (function x1 y1 x2 y2)))
+    ((function function) (coordinates vector))
+  (declare (dynamic-extent function))
+  (let ((ncoords (coordinate-count coordinates 4)))
+    (loop for i from 0 below ncoords by 4 do
+      (funcall function (aref coordinates i) (aref coordinates (+ i 1))
+               (aref coordinates (+ i 2)) (aref coordinates (+ i 3)))))
+  (values))
+
+(defmethod do-endpoint-coordinates
+    ((function function) (coordinates list))
+  (declare (dynamic-extent function))
+  (coordinate-count coordinates 4)
+  (loop for (x1 y1 x2 y2) on coordinates by #'cddddr do
+    (funcall function x1 y1 x2 y2))
+  (values))
 
 
+;; The point readers are supplied by the subsequent regions component.
+(declaim (ftype function point-x point-y))
+(defgeneric spread-point-sequence (sequence))
 (defmethod spread-point-sequence
-    ((sequence <sequence>)) (declare (dylan-results (coords <simple-object-vector>)))
-  (let ((length (size sequence))))
-  (let ((result (make <simple-vector> :size (* 2 length)))) (declare (dylan-type result <simple-object-vector>)))
-  (let ((i -1)) (declare (dylan-type i <integer>)))
-  (without-bounds-checks
-    (loop for point :: <standard-point> in sequence do
-      (setf (aref result (inc! i)) (point-x point))
-      (setf (aref result (inc! i)) (point-y point))))
-  result)
+    ((sequence sequence))
+  (let* ((length (length sequence))
+         (result (make-array (* 2 length)))
+         (point-class (and (plusp length) (find-class 'standard-point)))
+         (i -1))
+    (map nil (lambda (point)
+               (unless (typep point point-class)
+                 (error 'type-error :datum point :expected-type 'standard-point))
+               (setf (aref result (incf i)) (point-x point))
+               (setf (aref result (incf i)) (point-y point)))
+         sequence)
+    result))

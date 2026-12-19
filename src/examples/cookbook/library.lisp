@@ -5,11 +5,10 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-library duim-examples
-  use common-dylan
-  use io
-  use system
 
-  use duim
-
-  export duim-examples)
+;;; CL: the ASDF CLUIM/EXAMPLES system supplies the Common Lisp, I/O, system,
+;;; and DUIM dependencies of the original DUIM-EXAMPLES library.
+(defpackage #:cluim.examples
+  (:use #:cl #:cluim)
+  (:import-from #:cluim #:frame-manager)
+  (:export #:start-examples #:main #:run-simple-window))

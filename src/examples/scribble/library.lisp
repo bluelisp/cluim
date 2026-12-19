@@ -5,16 +5,7 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-library scribble
-  use common-dylan
-  use duim
 
-  export scribble)
-
-(define-module scribble
-  use common-dylan
-  use duim
-
-  export <scribble-pane> ,
-         <scribble-frame> ,
-         scribble)
+(defpackage #:cluim.scribble
+  (:use #:cl #:cluim)
+  (:export #:scribble-pane #:scribble-frame #:scribble))

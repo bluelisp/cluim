@@ -5,582 +5,122 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-; -=- Auxiliary Definitions -=-
 
-(defun check-bp-position
-    ((bp <basic-bp>) (predicate <function>) (target <basic-bp>)) (declare (dylan-results))
-  (check-true
-    "bp position-predicate okay"
-     (predicate bp))
-  (check-equal
-    "bp is at expected position"
-     bp target))
-
-(defun test-moving-out-of-interval
-    ((interval <interval>))
- (declare (dylan-results))
-  ; Test moving past ends of nodes, with and without fixup.
-  (let ((start-bp (copy-bp (interval-start-bp interval)))))
-  (let ((end-bp (copy-bp (interval-end-bp interval)))))
-  (let ((start-bp-copy (copy-bp start-bp))))
-  (let ((end-bp-copy (copy-bp end-bp))))
-  (funcall ; ... with interval and fixup
-  decrement-bp! start-bp :interval interval)
-  (check-equal
-    "start bp in same place after fixed-up move out of interval"
-     start-bp start-bp-copy)
-  (increment-bp! end-bp :interval interval)
-  (check-equal
-    "end bp in same place after fixed-up move out of interval"
-     end-bp end-bp-copy)
-
-  (funcall ; ... with interval but no fixup
-  check-false
-    "start moved outside interval (no fixup) returns #f"
-     (decrement-bp! start-bp :fixup? nil :interval interval))
-  (check-equal
-    "start bp in same place after move (no fixup) out of interval"
-     start-bp start-bp-copy)
-  (check-false
-    "end moved outside interval (no fixup) returns #f"
-     (increment-bp! end-bp :fixup? nil :interval interval))
-  (check-equal
-    "end bp in same place after move (no fixup) out of interval"
-     end-bp end-bp-copy)
-
-  ; It wouldn't make sense to check "with no interval", since we're
-  ; not allowed to supply "interval: #f".  If the interval is
-  ; unspecified, we get "the whole buffer", which we'll test elsewhere.
-)
-
-
-; -=- Tests and Suite -=-
-
-(define-test motion-basic-test
-  (reset-testing-buffer-state)
-  (dynamic-bind (equal *buffer* *testing-buffer*)
-    (let ((len (line-length *line1-2*)))) ; All test lines are same length.
-    (let ((not-start-of-line? (complement start-of-line?))))
-    (let ((not-end-of-line? (complement end-of-line?))))
-
-    ; -=- {start,end}-of-line? predicates and {in,de}crement-bp! -=-
-
-    ; Test moving within lines, and past ends of lines.
-    (let ((line1-2-start (line-start *line1-2*))))
-    (let ((line1-2-end (line-end *line1-2*))))
-    (funcall ; ... check initial position
-    test-output "Checking initial position
-")
-    (check-bp-position
-      line1-2-start start-of-line? (make-bp *line1-2* 0))
-    (check-bp-position
-      line1-2-end end-of-line? (make-bp *line1-2* len))
-
-    (funcall ; ... move within line
-    test-output "Moving within line
-")
-    (increment-bp! line1-2-start)
-    (check-bp-position
-      line1-2-start not-start-of-line? (make-bp *line1-2* 1))
-    (decrement-bp! line1-2-end)
-    (check-bp-position
-      line1-2-end not-end-of-line? (make-bp *line1-2* (- len 1)))
-
-    (funcall ; ... move past line ends
-    test-output "Moving past line ends
-")
-    (decrement-bp! line1-2-start)
-    (decrement-bp! line1-2-start)
-    (check-bp-position
-      line1-2-start end-of-line? (make-bp *line1-1* len))
-    (increment-bp! line1-2-end)
-    (increment-bp! line1-2-end)
-    (check-bp-position
-      line1-2-end start-of-line? (make-bp *line1-3* 0))
-
-    (funcall ; Test moving past ends of nodes, with and without fixup.
-    test-output "Moving out of node/section interval
-")
-    (test-moving-out-of-interval *node2*)
-
-    (funcall ; Test moving past ends of buffer, with and without fixup.
-    test-output "Moving out of buffer interval
-")
-    (test-moving-out-of-interval *buffer*)
-
-    (funcall ; Test moving past ends of arbitrary interval.
-    test-output "Moving out of arbitrary interval
-")
-    (test-moving-out-of-interval *part-sections-interval*)
-
-
-    ; -=- move-forward-or-backward! -=-
-
-    (local
-      (local-method matcher ((char <character>) (exclude? <boolean>))
-        (lambda ((c <character>)) (values (eq c char) exclude?)))
-      (local-method check-move
-          ((char <character>) (exclude? <boolean>) (reverse? <boolean>)
-           (target-bp <simple-bp>)
-           &key interval)
-        (let ((bp (make-bp *line1-3* 2))) (declare (dylan-type bp <basic-bp>)))
-        (let ((buff-ivl (bp-buffer bp))))
-        (let ((ivl-supplied? t)) (declare (dylan-type ivl-supplied? <boolean>)))
-        (unless interval
-          (setf interval buff-ivl)
-          (setf ivl-supplied? nil))
-        (move-forward-or-backward!
-          bp (matcher char exclude?) reverse? :interval interval)
-        (check-equal
-          (format-to-string
-             "Move %sward from 'n' to %=, %sclusive%s"
-              (cond (reverse? "back") (t "for")) char
-              (cond (exclude? "ex") (t "in"))
-              (cond (ivl-supplied? ", bounded by interval") (t "")))
-           bp target-bp)))
-
-    (funcall ; ... moving to a different character
-    check-move #\Space nil nil (make-bp *line1-3* 5))
-    (check-move #\Space t nil (make-bp *line1-3* 4))
-    (check-move #\L nil t (make-bp *line1-3* 0))
-    (check-move #\L t t (make-bp *line1-3* 1))
-
-    (funcall ; ... moving to same character as start
-    check-move #\n nil nil (make-bp *line1-3* 3))
-    (check-move #\n t nil (make-bp *line1-3* 2))
-    (check-move #\n nil t (make-bp *line1-2* 2))
-    (check-move #\n t t (make-bp *line1-2* 3))
-
-    (let ((line1-3-ivl (make-interval (line-start *line1-3*) (line-end *line1-3*)))))
-
-    (funcall ; ... moving to character at interval bound
-    check-move #\Newline nil nil (line-end *line1-3*) :interval line1-3-ivl)
-    (check-move #\Newline t nil (line-end *line1-3*) :interval line1-3-ivl)
-    (check-move #\L nil t (line-start *line1-3*) :interval line1-3-ivl)
-    (check-move #\L t t (make-bp *line1-3* 1) :interval line1-3-ivl)
-
-    (funcall ; ... moving to character past interval bound
-    check-move #\i t nil (line-end *line1-3*) :interval line1-3-ivl)
-    (check-move #\e t t (line-start *line1-3*) :interval line1-3-ivl)))
-
-(define-test motion-over-test
-  (reset-testing-buffer-state)
-  (dynamic-bind (equal *buffer* *testing-buffer*)
-    (let ((len (line-length *line1-2*)))) ; All test lines are same length.
-    (let ((start-bp (make-bp *line1-3* 2))))
-    (local
-      (local-method check-move-over
-          ((move-over <function>) (n <integer>) (target-bp <simple-bp>)
-           &rest args)
-        (let ((bp start-bp)) (declare (dylan-type bp <basic-bp>)))
-        (let ((result-bp (apply move-over bp n args))) (declare (dylan-type result-bp <basic-bp>)))
-        (check-equal
-          (format-to-string
-             "Move %d from %= to %="
-              n (bp-character bp) (bp-character target-bp))
-           result-bp target-bp)))
-
-    (funcall ; -=- move-over-characters -=-
-    check-move-over move-over-characters 0 start-bp)
-    (check-move-over move-over-characters 1 (make-bp *line1-3* 3))
-    (check-move-over move-over-characters -1 (make-bp *line1-3* 1))
-    (check-move-over move-over-characters 2 (make-bp *line1-3* 4))
-    (check-move-over move-over-characters -2 (make-bp *line1-3* 0))
-    (check-move-over move-over-characters 100 (make-bp *line3-1* len))
-    (check-move-over move-over-characters -100 (make-bp *line1-1* 0))
-
-    (funcall ; -=- move-over-words -=-
-    check-move-over move-over-words 0 start-bp)
-    (check-move-over move-over-words 1 (make-bp *line1-3* 4))
-    (check-move-over move-over-words -1 (make-bp *line1-3* 0))
-    (check-move-over move-over-words 2 (make-bp *line1-3* 6))
-    (check-move-over move-over-words -2 (make-bp *line1-2* 5))
-    (check-move-over move-over-words 100 (make-bp *line3-1* len))
-    (check-move-over move-over-words -100 (make-bp *line1-1* 0))
-
-    ; -=- move-over-lines -=-
-    (let ((diag-line2 (make <testing-structural-diagram-line>))))
-    (let ((diag-line3 (make <testing-structural-diagram-line>))))
-    (add-line! *section2* diag-line2 :after :|start|)
-    (add-line! *section3* diag-line3 :after :|start|)
-    (check-move-over move-over-lines 0 start-bp)
-    (check-move-over move-over-lines 1 (line-start *line2-1*))
-    (check-move-over move-over-lines 1 (line-start diag-line2) :skip-test nil)
-    (check-move-over move-over-lines -1 (line-start *line1-2*))
-    (check-move-over move-over-lines 2 (line-start *line3-1*))
-    (check-move-over move-over-lines 2 (line-start *line2-1*) :skip-test nil)
-    (check-move-over move-over-lines -2 (line-start *line1-1*))
-    (check-move-over move-over-lines 100 (line-start *line3-1*))
-    (check-move-over move-over-lines -100 (line-start *line1-1*))
-    (remove-line! *section2* diag-line2)
-    (remove-line! *section3* diag-line3)
-
-#| ---*** Won't bother testing list traversal just now, because we
-// know it's buggy, but it's not urgent.
-    // -=- move-over-balanced-thing! -=-
-    // ---***
-
-    // -=- move-over-matched-thing! -=-
-    // ---***
-
-    // -=- move-over-lists -=-
-    let list-line :: <text-line>
-      = make(<text-line>,
-        contents: "\\(foo (bar '\\)\\'' \\'baz '\\\\( (zom)' zarg)\\)");
-    add-line!(*section1*, list-line);
-
-    // ---*** What about $list-single-quote?  What does it mean?
-
-    // ... starting from a $list-escape at the start of the line
-    start-bp := make-bp(list-line, 0);
-    check-move-over(move-over-lists, 0, start-bp);
-    check-move-over(move-over-lists, 1, make-bp(list-line, 5));
-    check-move-over(move-over-lists, -1, make-bp(*line1-3*, 5));
-    check-move-over(move-over-lists, 2, make-bp(list-line, 41));
-    check-move-over(move-over-lists, -2, make-bp(*line1-3*, 0));
-    check-move-over(move-over-lists, 100, make-bp(*line3-1*, len));
-    check-move-over(move-over-lists, -100, make-bp(*line1-1*, 0));
-
-    // ... starting from an escaped $list-open near the start of the line
-    start-bp := make-bp(list-line, 1);
-    check-move-over(move-over-lists, 0, start-bp);
-    check-move-over(move-over-lists, 1, make-bp(list-line, 5));
-    check-move-over(move-over-lists, -1, make-bp(*line1-3*, 5));
-    check-move-over(move-over-lists, 2, make-bp(list-line, 41));
-    check-move-over(move-over-lists, -2, make-bp(*line1-3*, 0));
-
-    // ... starting from a $word-alphabetic near the start of the line
-    start-bp := make-bp(list-line, 2);
-    check-move-over(move-over-lists, 0, start-bp);
-    check-move-over(move-over-lists, 1, make-bp(list-line, 5));
-    check-move-over(move-over-lists, -1, make-bp(*line1-3*, 5));
-    check-move-over(move-over-lists, 2, make-bp(list-line, 41));
-    check-move-over(move-over-lists, -2, make-bp(*line1-3*, 0));
-
-    // ... starting from the first unescaped $list-open in the line
-    start-bp := make-bp(list-line, 6);
-    check-move-over(move-over-lists, 0, start-bp);
-    check-move-over(move-over-lists, 1, make-bp(list-line, 41));
-    check-move-over(move-over-lists, -1, make-bp(list-line, 2));
-    check-move-over(move-over-lists, 2, make-bp(*line2-1*, 4));
-    check-move-over(move-over-lists, -2, make-bp(*line1-3*, 5));
-
-    // ... starting from the first unescaped $list-double-quote in the line
-    start-bp := make-bp(list-line, 11);
-    check-move-over(move-over-lists, 0, start-bp);
-    check-move-over(move-over-lists, 1, make-bp(list-line, 17));
-    check-move-over(move-over-lists, -1, make-bp(list-line, 6));
-    check-move-over(move-over-lists, 2, make-bp(list-line, 35));
-    check-move-over(move-over-lists, -2, make-bp(list-line, 0));
-
-    // ... starting from a $list-escape of a $list-double-quote, just
-    // inside the end of a matched pair is $list-double-quotes
-    start-bp := make-bp(list-line, 14);
-    check-move-over(move-over-lists, 0, start-bp);
-    check-move-over(move-over-lists, 1, make-bp(list-line, 16));
-    check-move-over(move-over-lists, -1, make-bp(list-line, 12));
-    check-move-over(move-over-lists, 2, make-bp(list-line, 23));
-    check-move-over(move-over-lists, -2, make-bp(list-line, 7));
-
-    // ... starting from just after the second unescaped
-    // $list-double-quote in the line
-    start-bp := make-bp(list-line, 17);
-    check-move-over(move-over-lists, 0, start-bp);
-    check-move-over(move-over-lists, 1, make-bp(list-line, 23));
-    check-move-over(move-over-lists, -1, make-bp(list-line, 11));
-    check-move-over(move-over-lists, 2, make-bp(list-line, 35));
-    check-move-over(move-over-lists, -2, make-bp(list-line, 7));
-
-    // ... starting from a $list-escape followed by another
-    // $list-escape, within a matched pair of $list-double-quotes
-    start-bp := make-bp(list-line, 25);
-    check-move-over(move-over-lists, 0, start-bp);
-    check-move-over(move-over-lists, 1, make-bp(list-line, ));
-    check-move-over(move-over-lists, -1, make-bp(list-line, ));
-    check-move-over(move-over-lists, 2, make-bp(list-line, ));
-    check-move-over(move-over-lists, -2, make-bp(list-line, ));
-
-    // -=- move-up-or-down-lists -=- ---***?
-|#
-  ))
-
-#|
-define test motion-over-or-until-test ()
-  // -=- {for,back}ward-{over,until} -=-
-  // ---*** Not too complicated, so not urgent to test.
-end test;
-|#
-
-(define-test motion-bp-info-test
-  (reset-testing-buffer-state)
-  (dynamic-bind (equal *buffer* *testing-buffer*)
-    ; -=- [relevant-]definition-interval -=-
-    ; --- Mode-specific, so won't test here.
-
-    ; -=- atom-under-bp -=-
-    ; [Not worth testing select-atom-under-bp on top of this.]
-    ; --- We don't test the syntax classes for atoms here.
-    (local
-      (local-method check-atom-under-bp
-               ((line <text-line>) (index <integer>) (target <string>))
-        (let ((bp (make-bp line index))) (declare (dylan-type bp <basic-bp>)))
-        (multiple-value-bind (start-bp end-bp) (atom-under-bp bp))
-        (check-equal
-          (format-to-string "Looking for atom at %=" bp)
-           (as <string> (make-interval start-bp end-bp :in-order? t))
-           target)))
-
-    (funcall ; ... check at start/middle of line
-    check-atom-under-bp *line1-2* 0 "Line") (funcall ; start of atom
-    check-atom-under-bp *line1-2* 2 "Line") (funcall ; middle of atom
-    check-atom-under-bp *line1-2* 3 "Line") (funcall ; end of atom
-    check-atom-under-bp *line1-2* 4 "Line") (funcall ; after end of atom
-    ; ... check at end of line
-    check-atom-under-bp *line1-2* 5 "2") (funcall ; within atom
-    check-atom-under-bp *line1-2* 6 "2") (funcall ; after end of atom
-
-    ; ... check at start of node
-    check-atom-under-bp *line2-1* 0 "Line") (funcall ; start of atom
-    ; ... check at end of node
-    check-atom-under-bp *line2-1* 5 "4") (funcall ; within atom
-    check-atom-under-bp *line2-1* 6 "4") (funcall ; after end of atom
-
-    ; ... check at start of buffer
-    check-atom-under-bp *line1-1* 0 "Line") (funcall ; start of atom
-    ; ... check at end of buffer
-    check-atom-under-bp *line3-1* 5 "5") (funcall ; within atom
-    check-atom-under-bp *line3-1* 6 "5") ; after end of atom
-
-    ; -=- {char,line}-index->bp (and vice versa) -=-
-    (local
-      (local-method index->bp-checker
-                 ((converter <function>) (description <string>))
-              (declare (dylan-results (checker <method>)))
-               (let ((check-message (format-to-string
-                     "Converting %s-index %%d to bp" description))) (declare (dylan-type check-message <string>)))
-               (let ((converter (curry converter *buffer*))) (declare (dylan-type converter <function>)))
-               (lambda ((index <integer>) (target (false-or <basic-bp>)))
-                 (let ((check-message (format-to-string check-message index))) (declare (dylan-type check-message <string>)))
-                 (cond ((>= index 0)
-                   (check-equal check-message (converter index) target))
-                 (t
-                   (check-condition check-message <error> (converter index)))))))
-    (let ((check-char-index->bp (index->bp-checker char-index->bp "char"))))
-    (let ((check-line-index->bp (index->bp-checker line-index->bp "line"))))
-
-    (check-char-index->bp -1 nil)
-    (check-char-index->bp 0 (make-bp *line1-1* 0))
-    (check-char-index->bp 1 (make-bp *line1-1* 1))
-    (check-char-index->bp 25 (make-bp *line2-1* 4))
-    (check-char-index->bp 34 (make-bp *line3-1* 6))
-    (check-char-index->bp 35 nil)
-
-    (check-line-index->bp -1 nil)
-    (check-line-index->bp 0 (line-start *line1-1*))
-    (check-line-index->bp 1 (line-start *line1-2*))
-    (check-line-index->bp 3 (line-start *line2-1*))
-    (check-line-index->bp 4 (line-start *line3-1*))
-    (check-line-index->bp 5 nil)
-
-    (local
-      (local-method bp->index-checker
-                 ((converter <function>) (description <string>))
-              (declare (dylan-results (checker <method>)))
-               (let ((check-message (format-to-string
-                     "Converting bp %%= to %s-index" description))) (declare (dylan-type check-message <string>)))
-               (lambda ((bp <basic-bp>) (target <integer>))
-                 (check-equal
-                   (format-to-string check-message bp)
-                    (converter bp) target))))
-    (let ((check-bp->char-index (bp->index-checker bp->char-index "char"))))
-    (let ((check-bp->line-index (bp->index-checker bp->line-index "line"))))
-
-    (check-bp->char-index (make-bp *line1-1* 0) 0)
-    (check-bp->char-index (make-bp *line1-1* 1) 1)
-    (check-bp->char-index (make-bp *line2-1* 4) 25)
-    (check-bp->char-index (make-bp *line3-1* 6) 34)
-
-    (check-bp->line-index (make-bp *line1-1* 0) 0)
-    (check-bp->line-index (make-bp *line1-2* 1) 1)
-    (check-bp->line-index (make-bp *line2-1* 4) 3)
-    (check-bp->line-index (make-bp *line3-1* 6) 4)
-
-    (check-true
-      "char index <-> bp conversion is self-consistent over whole buffer"
-       (block return
-         (let ((char-index 0)) (declare (dylan-type char-index <integer>)))
-         (do-characters
-           (lambda ((char <character>) (line <line>) (index <integer>))
-              (let ((bp (make-bp line index))) (declare (dylan-type bp <basic-bp>)))
-              (let ((consistent1 (equal (char-index->bp *buffer* (bp->char-index bp)) bp))) (declare (dylan-type consistent1 <boolean>)))
-              (let ((consistent2 (eq (bp->char-index (char-index->bp *buffer* char-index))
-                   char-index))) (declare (dylan-type consistent2 <boolean>)))
-              (unless (and consistent1 consistent2)
-                (test-output
-                  (concatenate 'string "char index <-> bp conversion self-consistency failed"
-                   "  at char %=, line %=, index %d"
-                   "  bp is %=, char-index is %=
-")
-                   char line index bp char-index)
-                (return nil))
-              (inc! char-index)) *buffer-interval*)
-         t ; If we get this far, it's worked.
-       ))
-
-    (check-true
-      "line index <-> bp conversion is self-consistent over whole buffer"
-       (block return
-         (let ((line-index 0)) (declare (dylan-type line-index <integer>)))
-         (do-lines
-           (lambda ((line <line>) si ei last?)
-              (ignore si ei last?)
-              (let ((bp (line-start line))) (declare (dylan-type bp <basic-bp>)))
-              (let ((consistent1 (equal (line-index->bp *buffer* (bp->line-index bp)) bp))) (declare (dylan-type consistent1 <boolean>)))
-              (let ((consistent2 (eq (bp->line-index (line-index->bp *buffer* line-index))
-                   line-index))) (declare (dylan-type consistent2 <boolean>)))
-              (unless (and consistent1 consistent2)
-                (test-output
-                  (concatenate 'string "line index <-> bp conversion self-consistency failed"
-                   "  at line %=,"
-                   "  bp is %=, line-index is %=
-")
-                   line bp line-index)
-                (return nil))
-              (inc! line-index)) *buffer-interval*)
-         t ; If we get this far, it's worked.
-       ))))
-
-(define-suite motion-suite
-  test motion-basic-test
-  test motion-over-test
-;  test motion-over-or-until-test;
-  test motion-bp-info-test)
-
-#|
-
-Things to test ...
-
-line-{start,end}
-  [Not worth testing.]
-
-{start,end}-of-line?
-  Move to start/end from elsewhere and check for #t from pred.
-  Move elsewhere from start/end and check for #f.
-  Move off start/end of line and check for #t from opposite pred on
-    prev/next line.
-
-{in,de}crement-bp!
-  Check that bounding intervals are respected (with fixup) or that #f
-    is returned (without), if we try to move outside the interval.
-  [What if bp is outside interval to start with?  A: Tough; this has to
-    be very fast.]
-  [What if extreme line in interval is a structural-diagram-line?  A:
-    If you're using fixup, you'll get moved to the extremum, even if
-    it _is_ on a <structural-diagram-line>.]
-  Check {in,de}crementing at start/end [sic] of line, node and
-    buffer.
-
-move-forward-or-backward!
-  Check inclusive and exclusive, forward and backward.
-  Check with a predicate which matches the character at the starting
-    bp; check with one matching the character before, at and after the
-    limit.
-
-move-over-characters
-  Check forward and backward (0, 1 and n)[; check interval is
-    respected?].
-
-move-over-words (and move-over-atoms)
-  [Why are these written as separate functions?  Does it really give
-    efficiency?]
-  Check forward and backward (0, 1 and n)[; check interval is
-    respected?].
-  [Don't bother checking atom boundaries are found correctly, as the
-    only difference from the word case is a slightly different syntax
-    table.]
-
-move-over-lists
-  [Why does this use two calls to "move-forward-or-backward!" in the
-    middle -- why not "increment-bp!"?  Is it because of structural
-    diagram lines?]
-  Check forward and backward (0, 1, and n)[; check interval is
-    respected?].
-  Check behaviour when there's an escape character near/at the extreme
-    of the interval.
-  [It looks as if this will just move over atoms if you aren't next to
-    (ignoring whitespace) a list: is this intentional?  Can I get a
-    spec of the behaviour?]
-  [What is $list-single-quote about?  It's not the same as
-    $list-escape, is it?  Is this for character literals?  They may
-    have more than one character between the ''s, in the case of
-    escape-characters.]
-  Check behaviour when there's no lists to move over, and when there
-    are unbalanced delimiters.
-
-move-over-matching-thing!
-  Check forward and backward[; check interval is respected?].
-  Check matches right next to the start (e.g., "''"), including in the
-    opposite direction.
-  Check moves where there's no match in the direction within the
-    interval.
-
-move-over-balanced-thing!
-  Check forward and backward[; check interval is respected?].
-  Check matches right next to the start (e.g., "''"), including in the
-    opposite direction.
-  Check moves where there's no match in the direction within the
-    interval; check move when "things" are unbalanced.
-
-move-over-atom!
-  [---*** Not exported?]
-  Much as for move-over-atoms.
-  [Could this be used as a sub-method of move-over-{atom,word}s?]
-
-move-over-expressions
-move-up-or-down-expressions
-  Has to be tested separately for each major mode.
-  Check forward and backward (0, 1, and n)[; check interval is
-    respected?].
-  Check that the mode-specific notion of an "expression" is
-    understood, despite surrounding text.  [Hard to test well.]
-
-move-up-or-down-lists
-  [Could we use a variation on move-over-balanced-thing!, whose local
-    "matches-char?" method succeeds when count = n (the number of
-    levels up or down to move)?  It would probably be "n, and include
-    the match" for forward, and "n + 1 and exclude the match" for
-    backward, or something.  I don't know if this would make it
-    faster.]
-  Check forward and backward (0, 1, and n)[; check interval is
-    respected?].
-  Check behaviour when there's nowhere further up or down to go.
-  Check behaviour when you have to move over intervening lists to go
-    up or down.
-
-move-over-lines
-  Check forward and backward (0, 1 and n)[; check interval is
-    respected?].
-  Check moving over section/node boundaries.
-
-{for,back}ward-{over,until}
-  Check forward and backward[; check interval is respected?].
-  Check behaviour on empty sequence of chars.
-  Check behaviour when {only, none of} the chars occur in the text
-    (respectively for {over,until}).
-
-[relevant-]definition-interval
-  Has to be tested separately for each major mode.  Nothing general to
-    test.
-
-[select-]atom-under-bp
-  Check behaviour for bps at the {start,middle,end} (and just
-    before/after start/end) of atoms at the {start,middle,end} of a
-    {line,node,buffer}.
-  [Don't bother checking "select-" version.]
-
-{char,line}-index->bp
-bp->{char,line}-index
-  Check behaviour for out-of-range, 0 or negative indices.
-  [Fix dissimilarity between methods in char- and line-index->bp.]
-
-|#
+(in-package #:cluim.deuce-tests)
+
+;;; motion-basic-test: crossing newlines and respecting arbitrary limits.
+(defun test-motion ()
+  (let* ((b (make-buffer :text (fixture))) (p (at b 1 0))
+         (range (make-interval (at b 2 0) (at b 0 6))))
+    (assert (end-of-line-p (decrement-bp! p)))
+    (assert (bp= p (at b 0 6)))
+    (assert (null (decrement-bp! p :interval range :fixup nil)))
+    (assert (bp= p (decrement-bp! p :interval range)))
+    (assert (start-of-line-p (increment-bp! p)))
+    (dotimes (i 7) (increment-bp! p))
+    (assert (bp= p (at b 2 0)))
+    (assert (null (increment-bp! p :interval range :fixup nil)))
+    (assert (bp= p (increment-bp! p :interval range)))
+    (assert (bp= (move-over-lines p -8 :interval range) (interval-start-bp range)))))
+
+(defun motion-over-test ()
+  (let* ((buffer (make-buffer :sections (section-fixture)))
+         (start (at buffer 2 2)))
+    (flet ((check (function expectation count &rest keys)
+             (let ((point (copy-bp start :moving nil)))
+               (if expectation
+                   (assert (bp= (apply function point count keys)
+                                (apply #'at buffer expectation)))
+                   (assert (null (apply function point count keys)))))))
+      ; -=- move-over-characters -=-
+      (loop for (count row column) in '((0 2 2) (1 2 3) (-1 2 1) (2 2 4) (-2 2 0)
+                                        (100 4 6) (-100 0 0))
+            do (check #'move-over-characters (list row column) count))
+      ; -=- move-over-words -=-
+      (loop for (count row column) in '((0 2 2) (1 2 4) (-1 2 0) (2 2 6) (-2 1 5)
+                                        (100 4 6) (-100 0 0))
+            do (check #'move-over-words (list row column) count))
+      ; -=- move-over-lines -=-
+      (loop for (count row column) in '((0 2 2) (1 3 0) (-1 1 0) (2 4 0) (-2 0 0)
+                                        (100 4 0) (-100 0 0))
+            do (check #'move-over-lines (list row column) count))
+      (check #'move-over-lines '(4 0) 1 :skip-test (lambda (line) (= 3 (line-number line))))
+      (check #'move-over-lines nil 100 :fixup nil)
+      (check #'move-over-characters nil 100 :fixup nil)
+      (check #'move-over-words nil 100 :fixup nil)))
+  (let* ((buffer (make-buffer :text "a-b c"))
+         (point (at buffer 0 0)))
+    (assert (bp= (move-over-atoms point 1) (at buffer 0 3)))
+    (assert (bp= (move-over-atoms point -1) (at buffer 0 0)))))
+
+
+(defun motion-basic-scan-test ()
+  (let* ((buffer (make-buffer :sections (section-fixture)))
+         (origin (at buffer 2 2))
+         (range (make-interval (at buffer 2 0) (at buffer 2 6))))
+    (flet ((scan (character exclude reverse)
+             (move-forward-or-backward!
+              (copy-bp origin :moving nil)
+              (lambda (c) (values (char= character c) exclude))
+              reverse)))
+      (assert (bp= (scan #\n t nil) (at buffer 2 2)))
+      (assert (bp= (scan #\n nil nil) (at buffer 2 3)))
+      (assert (bp= (scan #\L t t) (at buffer 2 1)))
+      (assert (bp= (scan #\L nil t) (at buffer 2 0)))
+      (assert (bp= (scan #\Newline t nil) (at buffer 2 6)))
+      (assert (bp= (scan #\Newline nil nil) (at buffer 3 0))))
+    (assert (eq origin (forward-until origin "z" :interval range)))
+    (assert (null (forward-until origin "z" :interval range :fixup nil)))
+    (assert (bp= (forward-over origin "ne " :interval range) (at buffer 2 5)))
+    (assert (bp= (backward-over origin "i" :interval range) (at buffer 2 1)))
+    (assert (bp= (backward-until origin "L" :interval range) (at buffer 2 1)))))
+
+(defun motion-bp-info-test ()
+  (let ((buffer (make-buffer :sections (section-fixture))))
+    (loop for (row column atom) in '((1 0 "Line") (1 2 "Line") (1 3 "Line") (1 4 "Line")
+                                     (1 5 "2") (1 6 "2") (3 0 "Line") (3 5 "4") (3 6 "4")
+                                     (0 0 "Line") (4 5 "5") (4 6 "5"))
+          do (multiple-value-bind (start end) (atom-under-bp (at buffer row column))
+               (assert (string= atom (interval-text (make-interval start end))))))
+    (loop for (offset row column) in '((0 0 0) (1 0 1) (25 3 4) (34 4 6))
+          do (assert (bp= (char-index->bp buffer offset) (at buffer row column)))
+             (assert (= offset (bp->char-index (at buffer row column)))))
+    (expect-error (char-index->bp buffer -1))
+    (expect-error (char-index->bp buffer 35))
+    (expect-error (line-index->bp buffer -1))
+    (assert (null (line-index->bp buffer 5)))
+    (dotimes (index (count-lines buffer))
+      (let ((point (line-index->bp buffer index)))
+        (assert (bp= point (at buffer index 0)))
+        (assert (= index (bp->line-index point)))))
+    (do-characters (lambda (char line index)
+                     (declare (ignore char))
+                     (let ((point (make-bp line index)))
+                       (assert (bp= point (char-index->bp buffer (bp->char-index point))))))
+                   buffer)))
+
+(defun test-skipped-line-positions ()
+  (let* ((buffer (make-buffer :text (format nil "ab~%cd~%ef")))
+         (skip (lambda (line) (= (line-number line) 1))))
+    (assert (= 2 (count-lines buffer :skip-test skip)))
+    (assert (= 5 (count-characters buffer :skip-test skip)))
+    (assert (bp= (char-index->bp buffer 3 :skip-test skip) (at buffer 2 0)))
+    (assert (= 5 (bp->char-index (interval-end-bp buffer) :skip-test skip)))
+    (assert (null (char-index->bp buffer 6 :skip-test skip :errorp nil)))
+    (assert (eq (buffer-line buffer 2) (line-index->line buffer 1 :skip-test skip)))
+    (assert (= 1 (bp->line-index (at buffer 2 1) :skip-test skip))))
+  (let* ((buffer (diagram-fixture))
+         (first (at buffer 0 0)) (second (at buffer 2 0))
+         (skip #'cluim.deuce::line-for-display-only-p)
+         (text (format nil "first~%second")))
+    (assert (eq (buffer-line buffer 2) (line-next-in-buffer (bp-line first) buffer)))
+    (assert (bp= (move-over-lines first 1) second))
+    (assert (= (length text) (count-characters buffer)))
+    (assert (= (length text) (bp->char-index (interval-end-bp buffer) :skip-test skip)))
+    (dolist (reverse '(nil t))
+      (assert (string= (if reverse (reverse text) text)
+                       (with-output-to-string (stream)
+                         (do-characters (lambda (char line index)
+                                          (declare (ignore line index))
+                                          (write-char char stream))
+                                        buffer :from-end reverse)))))))

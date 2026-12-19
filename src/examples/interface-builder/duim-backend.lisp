@@ -5,118 +5,112 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(defconstant $indentation "  ")
-(defconstant $double-indentation (concatenate $indentation $indentation))
 
-(defmethod save-model
-    ((model <model-frame>) (code (eql :|duim|))) (declare (dylan-results))
-  (with-open-file (equal stream (model-filename model)) :direction :|output|
-    (print-header stream model)
-    (print-model stream model code)))
+(in-package #:cluim.interface-builder)
 
-(defmethod print-header
-    ((stream <stream>) (model <model-frame>)) (declare (dylan-results))
-  (format stream "Module: %s
+(defparameter *indentation* "  ")
+(defparameter *double-indentation* (concatenate 'string *indentation* *indentation*))
 
-" (model-module-name model)))
+(defun save-model (model filename)
+  (let ((source (with-output-to-string (stream)
+                  (print-header stream model)
+                  (print-model stream model))))
+    (with-open-file (stream filename :direction :output :if-exists :supersede)
+      (write-string source stream))))
 
-(defmethod print-model
-    ((stream <stream>) (model <model-frame>) (code (eql :|duim|))) (declare (dylan-results))
-  (local (local-method maybe-print-section
-            ((model (false-or <model-sheet>)) (section <string>)) (declare (dylan-results))
-          (and model (print-duim-model-section stream model section))))
-  (let ((name (model-name model))))
-  (format stream "define frame <%s> (%s)
-" name (model-superclasses model))
-  (maybe-print-section (model-menu-bar model) "menu-bar")
-  (maybe-print-section (model-tool-bar model) "tool-bar")
-  (maybe-print-section (model-layout model) "layout")
-  (maybe-print-section (model-status-bar model) "status-bar")
-  (format stream "%skeyword title: = %=;
-" $indentation (model-title model))
-  (format stream "end frame <%s>;
+(defun print-header (stream model)
+  (let ((package (string-upcase (model-module-name model))))
+    (format stream "(defpackage ~S (:use ~S ~S))~%(in-package ~S)~%~%"
+            package "COMMON-LISP" "CLUIM" package)))
 
-" name))
+(defgeneric print-model (stream model))
 
-(defmethod print-duim-model-section
-    ((stream <stream>) (model <model-sheet>) (section <string>)) (declare (dylan-results))
-  (let ((name (model-name model))))
-  (print-model stream model :|duim|)
-  (format stream "%s%s (frame)
-%s"
-         $indentation section $double-indentation)
-  (cond (name
-    (format stream "frame.%s" name))
-  (t
-    (print-duim-make-code stream model :indentation $double-indentation)))
-  (format stream ";
-"))
+(defmethod print-model ((stream stream) (model model-frame))
+  (let ((names (make-hash-table :test #'equalp)))
+    (labels ((check-names (child)
+               (let ((name (model-name child)))
+                 (when name
+                   (when (gethash name names) (error "More than one pane is named ~S." name))
+                   (setf (gethash name names) t)))
+               (map nil #'check-names (model-children child))))
+      (map nil #'check-names (model-children model))))
+  (format stream "(define-frame ")
+  (print-local-name stream (or (model-name model) "my-frame"))
+  (let ((superclasses (remove "" (uiop:split-string (model-superclasses model)) :test #'string=)))
+    (unless superclasses (error "Enter at least one frame superclass."))
+    (format stream " (~{~A~^ ~})~%" (mapcar #'checked-superclass superclasses)))
+  (dolist (child (model-children model))
+    (print-model stream child))
+  (loop for child in (list (model-menu-bar model) (model-tool-bar model)
+                          (model-layout model) (model-status-bar model))
+        for section in '(:menu-bar :tool-bar :layout :status-bar)
+        when child do (print-duim-model-section stream child section))
+  (format stream "~A(:default-initargs :title ~S))~%" *indentation* (model-title model)))
 
-(defmethod print-duim-make-code
-    ((stream <stream>) (model <model-sheet>) &key (indentation $indentation)) (declare (dylan-results))
-  (let ((name (model-name model))))
-  (let ((info (model-class model))))
-  (let ((children (model-children model))))
-  (let ((arguments (as <deque> (model-arguments model)))))
-  (format stream "make(<%s>" (info-name info))
-  (unless (empty? children)
-    (format stream ",
-%s     children: vector(" indentation)
-    (let ((indentation (concatenate indentation "                      "))))
-    (loop for child in children ,
-         separator = "" then format-to-string (",
-%s" , indentation) do
-      (let ((child-name (model-name child))))
-      (format stream "%s" separator)
-      (cond (child-name
-        (format stream "frame.%s" child-name))
-      (t
-        (print-duim-make-code stream child :indentation indentation))))
-    (format stream ")"))
-  (loop while (not (empty? arguments)) do
-    (let ((keyword (pop arguments))))
-    (let ((value (pop arguments))))
-    (format stream ",
-%s     %s: %=" indentation keyword value))
-  (format stream ")"))
+(defun checked-superclass (name)
+  (unless (and (plusp (length name))
+               (every (lambda (character) (or (alphanumericp character) (char= character #\-))) name))
+    (error "Invalid superclass name ~S" name))
+  name)
 
-(defmethod print-duim-make-code
-    ((stream <stream>) (model <model-layout>) &key (indentation $indentation)) (declare (dylan-results))
-  (let ((name (model-name model))))
-  (let ((info (model-class model))))
-  (let ((class (info-class info))))
-  (dylan-select class
-    <row-layout> , <column-layout> =>
-      (let ((children (model-children model))))
-      (format stream "%s ()
-"
-             (cond ((eq class <row-layout>) "horizontally") (t "vertically")))
-      (unless (empty? children)
-        (let ((indentation (concatenate indentation $indentation))))
-        (loop for child in children do
-          (let ((child-name (model-name child))))
-          (format stream "%s" indentation)
-          (cond (child-name
-            (format stream "frame.%s" child-name))
-          (t
-            (print-duim-make-code stream child :indentation indentation)))
-          (format stream ";
-")))
-      (format stream "%send" indentation)
-    otherwise =>
-      (next-method)))
+(defun print-local-name (stream name)
+  ;; Quoting a symbol keeps spaces, punctuation and case changes in the
+  ;; model from turning generated identifiers into executable forms.
+  (write-char #\| stream)
+  (loop for character across (string-upcase name)
+        do (when (find character '(#\| #\\)) (write-char #\\ stream))
+           (write-char character stream))
+  (write-char #\| stream))
 
-(defmethod print-model
-    ((stream <stream>) (model <model-sheet>) (code (eql :|duim|))) (declare (dylan-results))
-  (let ((name (model-name model))))
-  (let ((children (model-children model))))
-  (loop for child in model . model-children do
-    (print-model stream child code))
-  (cond (name
-    (format stream "%spane %s (frame)
-%s"
-           $indentation name $double-indentation)
-    (print-duim-make-code stream model :indentation $double-indentation)
-    (format stream ";
-"))))
+(defun print-duim-model-section (stream model section)
+  (format stream "~A(~(~S~) (frame)~%~A" *indentation* section *double-indentation*)
+  (print-model-reference stream model *double-indentation*)
+  (format stream ")~%"))
 
+(defun print-model-reference (stream model indentation)
+  (if (model-name model)
+      (progn
+        (write-char #\( stream)
+        (print-local-name stream (concatenate 'string "pane-" (model-name model)))
+        (write-string " frame)" stream))
+      (print-duim-make-code stream model :indentation indentation)))
+
+(defun print-duim-make-code (stream model &key (indentation *indentation*))
+  (let* ((class (representation-class model))
+         (children (model-children model))
+         (child-key (representation-child-key class))
+         (child-indent (concatenate 'string indentation *indentation*)))
+    (format stream "(make-instance 'cluim:~(~A~)" (symbol-name class))
+    (loop for (key value) on (representation-arguments model) by #'cddr
+          do (format stream "~%~A~(~S~) " child-indent key)
+             (when (and value (symbolp value)) (write-char #\' stream))
+             (let ((*package* (find-package :cluim))) (write value :stream stream :readably t)))
+    (when (and children child-key)
+      (format stream "~%~A~(~S~) " child-indent child-key)
+      (case child-key
+        (:child
+         (if (cdr children)
+             (progn
+               (write-string "(make-instance 'cluim:row-layout :children (list" stream)
+               (dolist (child children)
+                 (format stream "~%~A~A" child-indent *indentation*)
+                 (print-model-reference stream child child-indent))
+               (write-string "))" stream))
+             (print-model-reference stream (first children) child-indent)))
+        (otherwise
+         (write-string "(list" stream)
+         (dolist (child children)
+           (format stream "~%~A~A" child-indent *indentation*)
+           (print-model-reference stream child child-indent))
+         (write-char #\) stream))))
+    (write-char #\) stream)))
+
+(defmethod print-model ((stream stream) (model model-sheet))
+  (dolist (child (model-children model))
+    (print-model stream child))
+  (when (model-name model)
+    (format stream "~A(:pane (" *indentation*)
+    (print-local-name stream (concatenate 'string "pane-" (model-name model)))
+    (format stream " frame)~%~A" *double-indentation*)
+    (print-duim-make-code stream model :indentation *double-indentation*)
+    (format stream ")~%")))

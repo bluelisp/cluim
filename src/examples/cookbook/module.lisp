@@ -5,15 +5,9 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
 ; Implementation module
-(define-module duim-examples
-  use common-dylan
-  use format
-  use format-out
-  use operating-system
+(in-package #:cluim.examples)
 
-  use duim-internals ,
-    :exclude (dylan-brace command-arguments)
-
-  ; The start up function
-  export start-examples)
+; The start up function
+(export '(start-examples))

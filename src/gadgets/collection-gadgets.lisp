@@ -5,281 +5,224 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+(in-package #:cluim)
+
+(export '(collection-gadget basic-choice-gadget list-box make-list-box
+          option-box combo-box spin-box gadget-box tool-bar tool-bar-pane
+          status-bar status-bar-pane status-bar-label-pane status-bar-progress-bar
+          button-box make-button-box push-box radio-box check-box
+          gadget-items gadget-items-setter gadget-selection gadget-selection-setter
+          gadget-value-setter gadget-label-key gadget-value-key gadget-test gadget-lines
+          gadget-item-selected-p gadget-item-label gadget-item-value
+          gadget-keep-selection-visible-p gadget-value-type update-gadget
+          gadget-state gadget-state-setter))
+
 ;/ Useful constants
 
 ;---*** These should really be computed by the backend
-(defconstant $progress-bar-best-width 120 (declare (dylan-type $progress-bar-best-width <integer>)))
-(defconstant $status-bar-label-min-width 150 (declare (dylan-type $status-bar-label-min-width <integer>)))
-
+(defconstant +progress-bar-best-width+ 120)
+(defconstant +status-bar-label-min-width+ 150)
 
 ;/ Collection gadgets
 
-(defconstant <selection-specifier> (type-union (one-of :|all|) <sequence>))
+(defclass collection-gadget (portable-gadget) ())
 
-(defclass <collection-gadget> (<value-gadget>) () (declare (dylan-modifiers open abstract)))
-
-(define-protocol <<collection-gadget-protocol>>
-  getter (gadget-items
-    gadget :: <collection-gadget>) (=> items :: <sequence>)
-  getter (gadget-items-setter
-    items :: <sequence> gadget :: <collection-gadget>) (=> items :: <sequence>)
-  function (note-gadget-items-changed
-    gadget :: <collection-gadget>) (=>)
-  getter (gadget-test
-    gadget :: <collection-gadget>) (=> test :: <function>)
-  getter (gadget-selection
-    gadget :: <collection-gadget>) (=> selection :: <sequence>)
-  getter (gadget-selection-setter
-    selection-specifier :: <selection-specifier> gadget :: <collection-gadget>
-     &key do-callback?)
- (=> selection :: <sequence>)
-  function (note-gadget-selection-changed
-    gadget :: <collection-gadget>) (=>))
+(defgeneric gadget-items (gadget))
+(defgeneric gadget-items-setter (items gadget))
+(defgeneric gadget-selection-setter (selection gadget &key do-callback-p))
+(defgeneric note-gadget-items-changed (gadget))
+(defgeneric note-gadget-selection-changed (gadget))
 
 ; Mix-in for gadgets that operate upon collections (e.g. button-boxes)
-(defclass <collection-gadget-mixin>
-    (<value-gadget-mixin>
-     <collection-gadget>) ((dylan-slot
-  slot gadget-items :: <sequence> = #[] ,
-    :setter %items-setter ,
-    :init-keyword :items) (dylan-slot
-  sealed slot gadget-label-key :: <function> = collection-gadget-default-label-key ,
-    :init-keyword :label-key) (dylan-slot
-  sealed slot gadget-value-key :: <function> = collection-gadget-default-value-key ,
-    :init-keyword :value-key) (dylan-slot
-  sealed slot gadget-test :: <function> = == ,
-    :init-keyword :test)) (declare (dylan-modifiers open abstract)))
+(defclass collection-gadget-mixin (collection-gadget)
+  ((items :initarg :items :initform #() :reader gadget-items :accessor %collection-items)
+   (label-key :initarg :label-key :initform #'collection-gadget-default-label-key
+              :accessor gadget-label-key)
+   (value-key :initarg :value-key :initform #'collection-gadget-default-value-key
+              :reader gadget-value-key)
+   (test :initarg :test :initform #'eql :reader gadget-test)))
 
-(defmethod initialize
-    ((gadget <collection-gadget-mixin>) &key name-key) (declare (dylan-results))
+(defmethod initialize-instance :after ((gadget collection-gadget-mixin) &key name-key)
   ;---*** Hack to remove when name-key has really gone
-  (when name-key
-    (setf (gadget-label-key gadget) name-key))
-  (next-method))
+  (when name-key (setf (gadget-label-key gadget) name-key))
+  (setf (%collection-items gadget) (map 'vector #'identity (gadget-items gadget))))
 
-(defmethod gadget-items-setter
-    ((items <sequence>) (gadget <collection-gadget-mixin>))
- (declare (dylan-results (items <sequence>)))
-  (unless (equal items (gadget-items gadget))
-    (setf (%items gadget) items)
-    (note-gadget-items-changed gadget))
+(defmethod gadget-items-setter (items (gadget collection-gadget-mixin))
+  (let ((new-items (map 'vector #'identity items)))
+    (unless (and (= (length new-items) (length (gadget-items gadget)))
+                 (every #'eql new-items (gadget-items gadget)))
+      (setf (%collection-items gadget) new-items)
+      (note-gadget-items-changed gadget)))
   items)
 
-(defmethod note-gadget-items-changed
-    ((gadget <collection-gadget>)) (declare (dylan-results))
-  nil)
+(defmethod note-gadget-items-changed ((gadget collection-gadget)) (repaint gadget))
 
-(defmethod gadget-item-value
-    ((gadget <collection-gadget-mixin>) item) (declare (dylan-results value))
-  (let ((value-key (gadget-value-key gadget))))
-  (value-key item))
+(defmethod gadget-item-value ((gadget collection-gadget-mixin) item)
+  (funcall (gadget-value-key gadget) item))
 
-(defmethod gadget-item-label
-    ((gadget <collection-gadget-mixin>) item)
- (declare (dylan-results label))
-  (let ((label-key (gadget-label-key gadget))))
-  (label-key item))
+(defmethod gadget-item-label ((gadget collection-gadget-mixin) item)
+  (funcall (gadget-label-key gadget) item))
 
-(defmethod collection-gadget-item-label
-    ((gadget <collection-gadget-mixin>) item)
- (declare (dylan-results (label <string>)))
-  (let ((label (funcall (gadget-label-key gadget) item))))
-  (assert (instance? label <string>)
-         "'gadget-label-key' returned non-string %= for gadget %=" label gadget)
-  (let ((ampersand (position label #\&))))
-  (cond ((and ampersand (< ampersand (- (size label) 1)))
-    (remove label #\& :count 1))
-  (t
-    label)))
+(defmethod collection-gadget-item-label ((gadget collection-gadget-mixin) item)
+  (let* ((label (gadget-item-label gadget item))
+         (ampersand (progn (check-type label string) (position #\& label))))
+    (if (and ampersand (< ampersand (1- (length label))))
+        (concatenate 'string (subseq label 0 ampersand) (subseq label (1+ ampersand)))
+        label)))
 
-(define-macro with-preserved-selection
-  (dylan-brace (with-preserved-selection ? gadget:expression
-      ? body:body))
- => (dylan-brace let (equal gadget ?) gadget
-      let (equal value (gadget-value gadget))
-      (setf (funcall ; Clear the selection, since it may no longer be valid
-      gadget-selection gadget) (vector))
-      ? body
-      (when value
-        (setf (gadget-value gadget) value))))
+(defmacro with-preserved-selection ((gadget) &body body)
+  (let ((control (gensym)) (value (gensym)) (selected-p (gensym)))
+    `(let* ((,control ,gadget) (,value (gadget-value ,control))
+            (,selected-p (plusp (length (gadget-selection ,control)))))
+       ; Clear the selection, since it may no longer be valid
+       (setf (gadget-selection ,control) #())
+       (unwind-protect (progn ,@body)
+         (when ,selected-p (setf (gadget-value ,control) ,value))))))
 
-(defmethod update-gadget
-    ((gadget <collection-gadget-mixin>)) (declare (dylan-results))
-  (with-preserved-selection gadget
-    (note-gadget-items-changed gadget)))
+(defmethod update-gadget ((gadget collection-gadget-mixin))
+  (if (typep gadget 'gadget-selection-mixin)
+      (with-preserved-selection (gadget) (note-gadget-items-changed gadget))
+      (note-gadget-items-changed gadget)))
 
 ;--- Can we do anything better than this?
-(defmethod gadget-value-type
-    ((gadget <collection-gadget-mixin>)) (declare (dylan-results (type <type>)))
-  (dylan-select gadget-selection-mode (gadget)
-    :|multiple| => <sequence>
-    otherwise => <object>))
-
+(defmethod gadget-value-type ((gadget collection-gadget-mixin))
+  (if (eq (gadget-selection-mode gadget) :multiple) 'sequence t))
 
 ; Mix-in to allow a selection of zero or more items
 ; Note: This must come before <collection-gadget-mixin> in any CPL,
 ; as it overrides some of the behavior.
-(defclass <gadget-selection-mixin> (<collection-gadget>) ((dylan-slot
-  sealed slot gadget-selection :: <sequence> = #[] ,
-    :init-keyword :selection ,
-    :setter %selection-setter)) (declare (dylan-modifiers open abstract)))
+(defclass gadget-selection-mixin (collection-gadget)
+  ((selection :initform #() :reader gadget-selection :accessor %collection-selection)
+   (selection-anchor :initform 0 :accessor selection-anchor)
+   (keep-selection-visible :initarg :keep-selection-visible-p :initform t
+                           :reader gadget-keep-selection-visible-p)))
 
-(defmethod initialize
-    ((gadget <gadget-selection-mixin>)
-     &key (keep-selection-visible? t) (value $unsupplied)) (declare (dylan-results))
-  (next-method)
-  (setf (gadget-flags gadget)
-    (logior (logand (gadget-flags gadget) (lognot %keep_selection_visible))
-              (cond (keep-selection-visible? %keep_selection_visible) (t 0))))
-  (cond ((unsupplied? value)
-    (let ((selection (gadget-selection gadget))))
-    (let ((items (gadget-items gadget))))
-    (when (and (and (and (empty? selection)
-          items) (> (size items) 0))
-          (equal (gadget-selection-mode gadget) :|single|))
-      (setf (gadget-selection gadget) (vector 0))))
-  (t
-    (setf (gadget-selection gadget) (gadget-selection-for-value gadget value)))))
+(defun initialize-collection-selection (gadget selection value value-p)
+  (gadget-selection-setter
+   (cond (value-p (gadget-selection-for-value gadget value))
+         ((and (not (eq selection :all)) (zerop (length selection))
+               (eq (gadget-selection-mode gadget) :single)
+               (plusp (length (gadget-items gadget)))) #(0))
+         (t selection)) gadget))
 
-(defmethod gadget-selection-setter
-    ((selection <sequence>) (gadget <gadget-selection-mixin>)
-     &key (do-callback? nil)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (selection <sequence>)))
-  (unless (equal selection (gadget-selection gadget))
-    (let ((items-size (size (gadget-items gadget)))))
-    (loop for key in selection do
-      (assert (and (and (instance? key <integer>) (>= key 0)) (< key items-size))
-             "Invalid key %= in selection for %= (%= items)"
-             key gadget items-size))
-    (setf (%selection gadget) selection)
-    (when do-callback?
-      (execute-value-changed-callback
-        gadget (gadget-client gadget) (gadget-id gadget)))
-    (note-gadget-value-changed gadget)
-    (note-gadget-selection-changed gadget))
-  selection)
+(defmethod initialize-instance :around ((gadget gadget-selection-mixin) &rest initargs
+                                        &key (selection #()) (value nil value-p))
+  (apply #'call-next-method gadget initargs)
+  (initialize-collection-selection gadget selection value value-p)
+  gadget)
 
-(defmethod gadget-selection-setter
-    ((selection (eql :|all|)) (gadget <gadget-selection-mixin>)
-     &key (do-callback? nil)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (new-selection <sequence>)))
-  (assert (eq (gadget-selection-mode gadget) :|multiple|)
-         "Cannot set selection of non-multiple selection gadget to %=: %="
-         selection gadget)
-  (let ((new-selection (range :from 0 :below (size (gadget-items gadget))))))
-  (gadget-selection-setter new-selection gadget :do-callback? do-callback?))
+(defmethod gadget-selection-setter (selection (gadget gadget-selection-mixin) &key do-callback-p)
+  (let* ((limit (length (gadget-items gadget)))
+         (indices (map 'vector (lambda (index)
+                                (assert (and (integerp index) (<= 0 index) (< index limit))
+                                        () "Invalid key ~S in selection for ~S (~D items)"
+                                        index gadget limit)
+                                index)
+                       selection)))
+    (unless (equalp indices (gadget-selection gadget))
+      (setf (%collection-selection gadget) indices)
+      (when do-callback-p (notify-gadget-value-changed gadget))
+      (note-gadget-value-changed gadget)
+      (note-gadget-selection-changed gadget))
+    selection))
 
-(defmethod gadget-items-setter
-    ((items <sequence>) (gadget <gadget-selection-mixin>))
- (declare (dylan-results (items <sequence>)))
-  (with-preserved-selection gadget
-    (next-method))
-  items)
+(defmethod gadget-selection-setter ((selection (eql :all)) (gadget gadget-selection-mixin)
+                                    &key do-callback-p)
+  (assert (eq (gadget-selection-mode gadget) :multiple) ()
+          "Cannot select all items in non-multiple selection gadget ~S" gadget)
+  (gadget-selection-setter (coerce (loop for index below (length (gadget-items gadget))
+                                        collect index) 'vector)
+                           gadget :do-callback-p do-callback-p))
 
-(defmethod note-gadget-selection-changed
-    ((gadget <gadget-selection-mixin>)) (declare (dylan-results))
-  nil)
+(defmethod gadget-items-setter :around (items (gadget gadget-selection-mixin))
+  (declare (ignore items))
+  (with-preserved-selection (gadget) (call-next-method)))
 
-(defmethod gadget-value ((gadget <gadget-selection-mixin>)) (declare (dylan-results value))
-  (let ((items (gadget-items gadget))))
-  (let ((selection (gadget-selection gadget))))
-  (when selection
-    (dylan-select gadget-selection-mode (gadget)
-      :|single| =>
-        (unless (empty? selection)
-          (gadget-item-value gadget (aref items (aref selection 0))))
-      :|multiple| =>
-        (map-as <simple-vector>
-               (lambda ((index <integer>))
-                 (gadget-item-value gadget (aref items index)))
-               selection)
-      :|none| =>
-        nil)))
+(defun (setf gadget-items) (items gadget) (gadget-items-setter items gadget))
+(defun (setf gadget-selection) (selection gadget &key do-callback-p)
+  (gadget-selection-setter selection gadget :do-callback-p do-callback-p))
 
-(defmethod gadget-value-index
-    ((gadget <gadget-selection-mixin>) value) (declare (dylan-modifiers sealed))
- (declare (dylan-results (index (false-or <integer>))))
-  (let ((test (gadget-test gadget))))
-  (find-key (gadget-items gadget)
-           (lambda (item)
-             (test (gadget-item-value gadget item) value))))
+(defmethod note-gadget-selection-changed ((gadget gadget-selection-mixin)) (repaint gadget))
 
-(defmethod gadget-selection-for-value
-    ((gadget <gadget-selection-mixin>) value) (declare (dylan-modifiers sealed)) (declare (dylan-results (selection <sequence>)))
-  (dylan-select gadget-selection-mode (gadget)
-    :|single| =>
-      (let ((index (gadget-value-index gadget value))))
-      (cond (index (vector index)) (t (vector)))
-    :|multiple| =>
-      (error "Non-sequence %= supplied as value for multiple selection gadget %="
-            value gadget)))
+(defmethod gadget-value ((gadget gadget-selection-mixin))
+  (let ((items (gadget-items gadget)) (selection (gadget-selection gadget)))
+    (flet ((value-at (index) (gadget-item-value gadget (aref items index))))
+      (ecase (gadget-selection-mode gadget)
+        (:single (when (plusp (length selection)) (value-at (aref selection 0))))
+        (:multiple (map 'vector #'value-at selection))
+        (:none nil)))))
 
-(defmethod gadget-selection-for-value
-    ((gadget <gadget-selection-mixin>) (value <collection>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (selection <sequence>)))
-  (dylan-select gadget-selection-mode (gadget)
-    :|single| =>
-      (next-method)
-    :|multiple| =>
-      (let ((indices (map-as <simple-vector>
-                 (lambda (subvalue)
-                   (gadget-value-index gadget subvalue))
-                 value))))
-      (remove! indices nil)))
+(defmethod gadget-value-index ((gadget gadget-selection-mixin) value)
+  (position value (gadget-items gadget)
+            :test (lambda (value item) (funcall (gadget-test gadget) item value))
+            :key (lambda (item) (gadget-item-value gadget item))))
 
-(defmethod do-gadget-value-setter
-    ((gadget <gadget-selection-mixin>) value) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (unless (equal value (gadget-value gadget))
-    (let ((selection (gadget-selection-for-value gadget value))))
-    (setf (%selection gadget) selection)
-    (note-gadget-selection-changed gadget)))
+(defmethod gadget-selection-for-value ((gadget gadget-selection-mixin) value)
+  (ecase (gadget-selection-mode gadget)
+    (:single (let ((index (gadget-value-index gadget value))) (if index (vector index) #())))
+    (:multiple
+     (check-type value sequence)
+     (coerce (remove nil (map 'list (lambda (value) (gadget-value-index gadget value)) value))
+             'vector))
+    (:none #())))
+
+(defmethod gadget-value-setter (value (gadget gadget-selection-mixin) &key do-callback-p)
+  (gadget-selection-setter (gadget-selection-for-value gadget value) gadget
+                           :do-callback-p do-callback-p)
+  value)
+
+(defmethod (setf gadget-value) (value (gadget gadget-selection-mixin))
+  (gadget-value-setter value gadget))
 
 ; Returns #t if the item is selected in the collection gadget
-(defmethod gadget-item-selected?
-    ((gadget <collection-gadget-mixin>) item) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
-  (let ((value (gadget-value gadget))))
-  (let ((test (gadget-test gadget))))
-  (let ((mode (gadget-selection-mode gadget))))
-  (dylan-select mode
-    :|single| => (test (gadget-item-value gadget item) value)
-    :|multiple| => (member? (gadget-item-value gadget item) value :test test)
-    :|none| => nil))
-
-(defmethod gadget-keep-selection-visible?
-    ((gadget <collection-gadget-mixin>)) (declare (dylan-modifiers sealed inline)) (declare (dylan-results (true? <boolean>)))
-  (equal (logand (gadget-flags gadget) %keep_selection_visible) %keep_selection_visible))
-
+(defmethod gadget-item-selected-p ((gadget collection-gadget-mixin) item)
+  (let ((value (gadget-item-value gadget item)) (test (gadget-test gadget)))
+    (ecase (gadget-selection-mode gadget)
+      (:single (and (plusp (length (gadget-selection gadget)))
+                    (funcall test value (gadget-value gadget))))
+      (:multiple (not (null (find-if (lambda (candidate) (funcall test value candidate))
+                                     (gadget-value gadget)))))
+      (:none nil))))
 
 ;/ Collection gadget state
 
-(defclass <collection-gadget-state> (<value-gadget-state>) ((dylan-slot
-  sealed constant slot %state-items :: <sequence> ,
-    :required-init-keyword :items)) (declare (dylan-modifiers sealed)))
+(defstruct collection-gadget-state items value selection-p)
 
-(define-domain make sealed singleton (<collection-gadget-state>))
-(define-domain initialize sealed <collection-gadget-state>)
+(defun snapshot-collection-gadget (gadget)
+  (make-collection-gadget-state :items (copy-seq (gadget-items gadget))
+                                :value (gadget-value gadget)
+                                :selection-p (plusp (length (gadget-selection gadget)))))
 
-(defmethod gadget-state
-    ((gadget <collection-gadget>)) (declare (dylan-results (state <collection-gadget-state>)))
-  (make <collection-gadget-state>
-       :value (gadget-value gadget)
-       :items (gadget-items gadget)))
+(defmethod gadget-state ((gadget collection-gadget))
+  (snapshot-collection-gadget gadget))
 
-(defmethod gadget-state-setter
-    ((state <collection-gadget-state>) (gadget <collection-gadget>))
- (declare (dylan-results (state <collection-gadget-state>)))
-  (setf (gadget-items gadget) (%state-items state))
-  (next-method))
+(defmethod gadget-state-setter ((state collection-gadget-state) (gadget collection-gadget))
+  (setf (gadget-items gadget) (collection-gadget-state-items state)
+        (gadget-selection gadget) #())
+  (when (collection-gadget-state-selection-p state)
+    (setf (gadget-value gadget) (collection-gadget-state-value state)))
+  state)
 
+(defun (setf gadget-state) (state gadget) (gadget-state-setter state gadget))
 
 ; The base class for hairy controls like list and tree controls, etc
-(defclass <basic-choice-gadget>
-    (<gadget-selection-mixin>
-     <collection-gadget-mixin>
-     <basic-gadget>) ((dylan-slot
-  sealed slot gadget-selection-mode :: <selection-mode> = :|single| ,
-    :init-keyword :selection-mode)) (declare (dylan-modifiers open abstract)))
+(defclass basic-choice-gadget
+    (gadget-selection-mixin collection-gadget-mixin scrolling-gadget-mixin drawing-pane)
+  ((selection-mode :initarg :selection-mode :initform :single :reader gadget-selection-mode)
+   (lines :initarg :lines :initform nil :reader gadget-lines))
+  (:default-initargs :width 200 :height nil))
 
+(defmethod initialize-instance :after ((gadget basic-choice-gadget) &key)
+  (unless (member (gadget-selection-mode gadget) '(:single :multiple :none))
+    (error 'type-error :datum (gadget-selection-mode gadget)
+           :expected-type '(member :single :multiple :none))))
+
+(defmethod initialize-instance :around ((gadget basic-choice-gadget) &rest initargs
+                                        &key lines height)
+  (when lines (check-type lines (integer 1)))
+  (apply #'call-next-method gadget :height (or height (if lines (+ 2 (* 20 lines)) 124))
+         initargs)
+  gadget)
 
 ;/ List boxes
 
@@ -288,15 +231,10 @@
 ; invokes the activate-callback.
 ; When 'read-only?: #t', this is like a Windows list box.
 ; When 'read-only?: #f', this is like a Windows combo box, if one existed.
-(defclass <list-box>
-    (<bordered-gadget-mixin>
-     <scrolling-gadget-mixin>
-     <action-gadget-mixin>
-     <basic-choice-gadget>) ((dylan-slot
-  sealed constant slot gadget-lines :: false-or (<integer>) = nil ,
-    :init-keyword :lines) (dylan-slot
-  keyword :read-only? = t)) (declare (dylan-modifiers open abstract)))
+(defclass list-box (basic-choice-gadget)
+  ((read-only :initarg :read-only-p :initform t)))
 
+(defun make-list-box (&rest initargs) (apply #'make-instance 'list-box initargs))
 
 ;/ Option boxes
 
@@ -304,16 +242,12 @@
 ; selection, and you pull it down to make a different selection.
 ; When 'read-only?: #t', this is like a Windows drop-down list box.
 ; When 'read-only?: #f', this is like a Windows drop-down combo box.
-(defclass <option-box>
-    (<bordered-gadget-mixin>
-     <scrolling-gadget-mixin>
-     ; No <action-gadget-mixin> because you can't double click!
-     <basic-choice-gadget>) ((dylan-slot
-  keyword :read-only? = t)) (declare (dylan-modifiers open abstract)))
+(defclass option-box
+    (; No <action-gadget-mixin> because you can't double click!
+     basic-choice-gadget portable-gadget)
+  () (:default-initargs :height 26 :read-only-p t))
 
-(defmethod gadget-selection-mode
-    ((pane <option-box>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (selection-mode <selection-mode>)))
-  :|single|)
+(defmethod gadget-selection-mode ((pane option-box)) :single)
 
 
 ;/ Combo boxes
@@ -321,63 +255,122 @@
 ; As it turns out, in real life we don't actually model 'read-only?: #f'
 ; list and option boxes as combo boxes, because we need all the text gadget
 ; protocols as well.  So we have <combo-box>, too...
-(defclass <combo-box>
-    (<bordered-gadget-mixin>
-     <scrolling-gadget-mixin>
-     <action-gadget-mixin>
-     <changing-value-gadget-mixin>
-     <text-gadget>
-     <basic-choice-gadget>) ((dylan-slot
-  ; Same deal as <text-field>...
-  sealed slot gadget-text-buffer :: <string> = "" ,
-    :init-keyword :text) (dylan-slot
-  constant slot gadget-value-type :: <type> = <string> ,
-    :init-keyword :value-type) (dylan-slot
-  sealed slot text-field-maximum-size :: false-or (<integer>) = nil ,
-    :init-keyword :maximum-size) (dylan-slot
-  keyword :read-only? = nil)) (declare (dylan-modifiers open abstract)))
+; Same deal as <text-field>...
+(defclass combo-box (text-field basic-choice-gadget) ()
+  (:default-initargs :height 26))
 
-(defmethod gadget-selection-mode
-    ((pane <combo-box>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (selection-mode <selection-mode>)))
-  :|single|)
+(defmethod gadget-state ((gadget combo-box))
+  (snapshot-collection-gadget gadget))
 
-(defmethod gadget-value
-    ((gadget <combo-box>)) (declare (dylan-results value))
-  (gadget-text-parser (gadget-value-type gadget) (gadget-text gadget)))
+(defmethod gadget-selection-mode ((pane combo-box)) :single)
+
+(defmethod (setf gadget-text) (text (gadget combo-box))
+  (declare (ignore text))
+  (prog1 (call-next-method)
+    (note-gadget-text-changed gadget)))
+
+(defmethod note-gadget-text-changed ((gadget combo-box))
+  (repaint gadget))
 
 ; Back-ends where 'gadget-text' and 'gadget-text-buffer' use different
 ; representations should specialize this method
-(defmethod do-gadget-value-setter
-    ((gadget <combo-box>) value) (declare (dylan-results))
-  (let ((text (gadget-value-printer (gadget-value-type gadget) value))))
-  (unless (equal text (gadget-text gadget))
-    (setf (gadget-text-buffer gadget) text)
-    (note-gadget-text-changed gadget)))
+(defmethod do-gadget-value-setter ((gadget combo-box) value)
+  (call-next-method gadget value))
+
+(defmethod gadget-value-setter (value (gadget combo-box) &key do-callback-p)
+  (let ((value (normalize-gadget-value gadget value)))
+    (unless (equal value (gadget-value gadget))
+      (do-gadget-value-setter gadget value)
+      (when do-callback-p
+        (execute-value-changed-callback gadget (gadget-client gadget) (gadget-id gadget)))
+      (note-gadget-value-changed gadget))
+    value))
+
+(defmethod gadget-selection ((gadget combo-box))
+  (multiple-value-bind (value invalid) (ignore-errors (gadget-value gadget))
+    (if invalid #() (gadget-selection-for-value gadget value))))
+
+(defmethod gadget-selection-setter :around (selection (gadget combo-box) &key do-callback-p)
+  (let ((old (gadget-selection gadget)))
+    (call-next-method selection gadget :do-callback-p nil)
+    (when (plusp (length selection))
+      (let ((item (elt (gadget-items gadget) (elt selection 0))))
+        (setf (gadget-value gadget) (gadget-item-value gadget item))))
+    (when (and do-callback-p (not (equalp old (gadget-selection gadget))))
+      (notify-gadget-value-changed gadget))
+    selection))
+
+(defun prompt-for-gadget-choice (box)
+  (let ((frame (sheet-frame box)))
+    (when (and frame (frame-manager frame) (gadget-enabled-p box)
+               (plusp (length (gadget-items box))))
+      (let ((items (gadget-items box)))
+        (multiple-value-bind (index selected-p)
+            (choose-from-menu (loop for index below (length items) collect index)
+                              :frame frame :owner box
+                              :label-key (lambda (index) (gadget-item-label box (aref items index))))
+          (when selected-p (gadget-selection-setter (vector index) box :do-callback-p t))))
+      t)))
+
+(defmethod handle-event ((box option-box) (event button-press-event))
+  (when (gadget-left-click-p event)
+    (focus-gadget box)
+    (prompt-for-gadget-choice box)))
+
+(defmethod handle-event ((box option-box) (event key-press-event))
+  (when (member (event-key-name event) '(:space :return :down))
+    (prompt-for-gadget-choice box)))
+
+(defmethod handle-event ((box combo-box) (event button-press-event))
+  (if (and (gadget-left-click-p event) (>= (event-x event) (- (nth-value 0 (sheet-size box)) 18)))
+      (progn (focus-gadget box) (prompt-for-gadget-choice box))
+      (call-next-method)))
+
+(defmethod handle-event ((box combo-box) (event key-press-event))
+  (if (and (eq (event-key-name event) :down)
+           (logtest +alt-key+ (event-modifier-state event)))
+      (prompt-for-gadget-choice box)
+      (call-next-method)))
+
+(defun draw-choice-arrow (box medium)
+  (multiple-value-bind (width height) (sheet-size box)
+    (when (and (> width 18) (> height 8))
+      (let ((y (floor height 2)) (ink (gadget-ink box)))
+        (draw-rectangle medium (- width 18) 1 (1- width) (1- height)
+                        :filled t :color #xf0f3f7)
+        (draw-polygon medium
+                      (vector (- width 14) (- y 2) (- width 4) (- y 2) (- width 9) (+ y 3))
+                      :closed t :filled t :color ink)))))
+
+(defmethod paint-sheet ((box option-box) (medium medium) region)
+  (declare (ignore region))
+  (multiple-value-bind (width height) (paint-gadget-face box medium)
+    (when (and (> width 18) (> height 4) (plusp (length (gadget-selection box))))
+      (let ((item (aref (gadget-items box) (aref (gadget-selection box) 0))))
+        (with-drawing-options (medium :clipping-region (make-bounding-box 1 1 (- width 18) height))
+          (draw-text medium (gadget-item-label box item) 6 (+ (floor height 2) 4)
+                     :color (gadget-ink box))))))
+  (draw-choice-arrow box medium))
+
+(defmethod paint-sheet :after ((box combo-box) (medium medium) region)
+  (declare (ignore region))
+  (draw-choice-arrow box medium))
 
 
 ;/ Spin boxes
 
 ; You can get "integer spin boxes" by specifying 'items: range(...)',
 ; or <option-pane>-like spin boxes by specifying a set of items
-(defclass <spin-box>
-    (<bordered-gadget-mixin>
-     <gadget-selection-mixin>
-     <collection-gadget-mixin>
-     <basic-gadget>) () (declare (dylan-modifiers open abstract)))
+(defclass spin-box (gadget-selection-mixin collection-gadget-mixin basic-gadget) ())
 
-(defmethod gadget-selection-mode
-    ((pane <spin-box>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (selection-mode <selection-mode>)))
-  :|single|)
+(defmethod gadget-selection-mode ((pane spin-box)) :single)
 
-(defmethod gadget-label
-    ((pane <spin-box>)) (declare (dylan-results (label <string>)))
-  (let ((selection (gadget-selection pane))))
-  (dylan-case
-    (empty? selection) =>
-      ""
-    otherwise =>
-      (let ((item (aref (gadget-items pane) (aref selection 0)))))
-      (funcall (gadget-label-key pane) item)))
+(defmethod gadget-label ((pane spin-box))
+  (let ((selection (gadget-selection pane)))
+    (cond ((zerop (length selection)) "")
+          (t
+           (let ((item (aref (gadget-items pane) (aref selection 0))))
+             (funcall (gadget-label-key pane) item))))))
 
 
 ;/ Gadget Boxes
@@ -385,248 +378,274 @@
 ; A gadget box is a value gadget whose value is given by a selection
 ; of zero of more buttons contained with the box.  For example, radio
 ; and check boxes.
-(defclass <gadget-box>
-    (<oriented-gadget-mixin>
-     <gadget-command-mixin>
-     <collection-gadget-mixin>
-     <updatable-gadget-mixin>) () (declare (dylan-modifiers open abstract)))
+(defclass gadget-box
+    (oriented-gadget-mixin gadget-command-mixin collection-gadget-mixin updatable-gadget-mixin)
+  ())
 
 
 ;/ Tool bars
 
-(defclass <gadget-bar-mixin>
-    (<updatable-gadget-mixin>) () (declare (dylan-modifiers abstract)))
+(defclass gadget-bar-mixin (updatable-gadget-mixin) ())
 
-(defclass <tool-bar>
-    (<no-value-gadget-mixin>
-     <gadget-bar-mixin>
-     <basic-gadget>) () (declare (dylan-modifiers open abstract)))
+(defclass tool-bar (no-value-gadget-mixin gadget-bar-mixin basic-gadget) ())
 
-(defclass <tool-bar-pane>
-    (<tool-bar> <single-child-wrapping-pane>) () (declare (dylan-modifiers sealed)))
+(defclass tool-bar-pane (tool-bar single-child-wrapping-pane) ())
 
 (defmethod class-for-make-pane
-    ((framem <frame-manager>) (class (eql <tool-bar>)) &key)
- (declare (dylan-results (class <class>) (options (false-or <sequence>))))
-  (values <tool-bar-pane> nil))
-
-(define-domain make sealed singleton (<tool-bar-pane>))
-(define-domain initialize sealed <tool-bar-pane>)
+    ((framem frame-manager) (class (eql 'tool-bar)) &rest options &key &allow-other-keys)
+  (declare (ignore framem options))
+  (values 'tool-bar-pane nil))
 
 
 ;/ Status bars
 
-(defclass <status-bar>
-    (<value-gadget-mixin>
-     <range-gadget-mixin>
-     <bordered-gadget-mixin>
-     <labelled-gadget-mixin>
-     <gadget-bar-mixin>
-     <basic-gadget>) ((dylan-slot
-  sealed slot status-bar-label-pane :: false-or (<labelled-gadget-mixin>) = nil ,
-    :init-keyword :label-pane) (dylan-slot
-  sealed slot status-bar-progress-bar :: false-or (<progress-bar>) = nil ,
-    :init-keyword :progress-bar)) (declare (dylan-modifiers open abstract)))
+(defclass status-bar
+    (value-gadget-mixin range-gadget-mixin gadget-bar-mixin basic-gadget)
+  ((label-pane :initarg :label-pane :initform nil :accessor status-bar-label-pane)
+   (progress-bar :initarg :progress-bar :initform nil :accessor status-bar-progress-bar)))
 
-(defmethod initialize
-    ((pane <status-bar>)
-     &key :frame-manager framem label value value-range progress-bar?)
- (declare (dylan-results))
-  (next-method)
-  (when (empty? (sheet-children pane))
-    (with-frame-manager framem
-      (let ((label-pane (make <label> :label (or label "")
-               :min-width $status-bar-label-min-width :max-width $fill))))
-      (setf (status-bar-label-pane pane) label-pane)
-      (let ((children (cond ((or progress-bar? (or value value-range))
-            (let ((best-width $progress-bar-best-width)))
-            (let ((value-range (or value-range (range :from 0 :to 100)))))
-            (let ((progress-bar (make <progress-bar>
-                     :value-range value-range
-                     :value (or value (aref value-range 0))
-                     :withdrawn? (not value)
-                     :min-width best-width :max-width best-width))))
-            (setf (status-bar-progress-bar pane) progress-bar)
-            (vector label-pane progress-bar))
-          (t
-            (vector label-pane))))))
-      (setf (sheet-children pane) children)))
+(defmethod initialize-instance :after
+    ((pane status-bar) &key frame-manager label value value-range progress-bar-p)
+  (when (zerop (length (sheet-children pane)))
+    (with-frame-manager (frame-manager)
+      (flet ((make-bar-pane (class &rest options)
+               (if frame-manager
+                   (apply #'make-pane class :frame-manager frame-manager options)
+                   (apply #'make-instance (if (eq class 'label) 'label-pane class) options))))
+        (let ((label-pane (make-bar-pane 'label :label (or label "")
+                                         :min-width +status-bar-label-min-width+ :max-width +fill+)))
+          (setf (status-bar-label-pane pane) label-pane)
+          (let ((children
+                  (cond ((or progress-bar-p value value-range)
+                         (let* ((best-width +progress-bar-best-width+)
+                                (value-range (or value-range (list 0 100)))
+                                (progress-bar
+                                  (make-bar-pane 'progress-bar
+                                                 :value-range value-range
+                                                 :value (or value (elt value-range 0))
+                                                 :withdrawn-p (not value)
+                                                 :min-width best-width :max-width best-width)))
+                           (setf (status-bar-progress-bar pane) progress-bar)
+                           (vector label-pane progress-bar)))
+                        (t (vector label-pane)))))
+            (setf (sheet-children pane) children))))))
   (setf (gadget-label pane) label))
 
 ; The idea is that a status bar can hold at least a label pane
 ; and a progress control...
-(defgeneric status-bar-label-pane
-    ((status-bar <status-bar>)) (declare (dylan-modifiers open)))
- (=> label-pane :: (false-or <labelled-gadget-mixin>))
-(defgeneric status-bar-progress-bar
-    ((status-bar <status-bar>)) (declare (dylan-modifiers open)))
- (=> progress-bar :: (false-or <progress-bar>))
-
 ; The label of a status bar is the label of the label pane in the
 ; status bar, if it has one.  Setting the label updates the label pane.
-(defmethod gadget-label
-    ((status-bar <status-bar>)) (declare (dylan-results (message (false-or <string>))))
-  (let ((label-pane (status-bar-label-pane status-bar))))
-  (and label-pane (gadget-label label-pane)))
+(defmethod gadget-label ((status-bar status-bar))
+  (let ((label-pane (status-bar-label-pane status-bar)))
+    (and label-pane (gadget-label label-pane))))
 
-(defmethod gadget-label-setter
-    ((message <string>) (status-bar <status-bar>)) (declare (dylan-results (message <string>)))
-  (let ((label-pane (status-bar-label-pane status-bar))))
-  (and label-pane (setf (gadget-label label-pane) message))
+(defmethod (setf gadget-label) ((message string) (status-bar status-bar))
+  (let ((label-pane (status-bar-label-pane status-bar)))
+    (and label-pane (setf (gadget-label label-pane) message)))
   message)
 
 ; The value of a status bar returns the value of the progress
 ; control in the status bar, if it has one.  Setting the value
 ; updates the progress control.
-(defmethod gadget-value
-    ((status-bar <status-bar>)) (declare (dylan-results (value (false-or <real>))))
-  (let ((progress-bar (status-bar-progress-bar status-bar))))
-  (and (and progress-bar
-    (not (sheet-withdrawn? progress-bar)))
-    (gadget-value progress-bar)))
+(defmethod gadget-value ((status-bar status-bar))
+  (let ((progress-bar (status-bar-progress-bar status-bar)))
+    (and progress-bar
+         (not (sheet-withdrawn-p progress-bar))
+         (gadget-value progress-bar))))
 
 ; Allow #f meaning don't display the progress bar if possible
-(defmethod normalize-gadget-value
-    ((status-bar <status-bar>) (value (false-or <real>)))
- (declare (dylan-results (value (false-or <real>))))
-  (let ((progress-bar (status-bar-progress-bar status-bar))))
-  (cond (progress-bar
-    (and value (normalize-gadget-value progress-bar value)))
-  (t
-    (next-method))))
+(defmethod normalize-gadget-value ((status-bar status-bar) value)
+  (check-type value (or null real))
+  (let ((progress-bar (status-bar-progress-bar status-bar)))
+    (cond (progress-bar
+           (and value (normalize-gadget-value progress-bar value)))
+          (t (call-next-method)))))
 
-(defmethod do-gadget-value-setter
-    ((status-bar <status-bar>) (value (false-or <real>))) (declare (dylan-results))
-  (let ((progress-bar (status-bar-progress-bar status-bar))))
-  (when progress-bar
-    (cond (value
-      (setf (sheet-withdrawn? progress-bar) nil)
-      (setf (gadget-value progress-bar) value))
-    (t
-      (setf (sheet-withdrawn? progress-bar) t)))
-    (cond ((sheet-mapped? status-bar)
-      (relayout-children status-bar)
-      (setf (sheet-mapped? progress-bar) (true? value))))))
+(defmethod do-gadget-value-setter ((status-bar status-bar) value)
+  (let ((progress-bar (status-bar-progress-bar status-bar)))
+    (when progress-bar
+      (cond (value
+             (setf (sheet-withdrawn-p progress-bar) nil)
+             (setf (gadget-value progress-bar) value))
+            (t
+             (setf (sheet-withdrawn-p progress-bar) t)))
+      (when (sheet-mapped-p status-bar)
+        (relayout-children status-bar)
+        (setf (sheet-mapped-p progress-bar) (not (null value)))))))
 
-(defmethod gadget-value-range-setter
-    ((range <range>) (status-bar <status-bar>))
- (declare (dylan-results (range <range>)))
-  (next-method)
-  (let ((progress-bar (status-bar-progress-bar status-bar))))
-  (when progress-bar
-    (setf (gadget-value-range progress-bar) range))
+(defmethod (setf gadget-value) (value (status-bar status-bar))
+  (gadget-value-setter value status-bar))
+
+(defmethod (setf gadget-value-range) (range (status-bar status-bar))
+  (call-next-method)
+  (let ((progress-bar (status-bar-progress-bar status-bar)))
+    (when progress-bar
+      (setf (gadget-value-range progress-bar) range)))
   range)
 
 
 ;/ Status bar pane
 
-(defclass <status-bar-pane>
-    (<status-bar> <row-layout>) ((dylan-slot
-  inherited slot layout-x-spacing = 4) (dylan-slot
-  inherited slot layout-y-alignment = :|center|)) (declare (dylan-modifiers sealed)))
+(defclass status-bar-pane (status-bar row-layout) ()
+  (:default-initargs :x-spacing 4 :y-alignment :center))
 
 (defmethod class-for-make-pane
-    ((framem <frame-manager>) (class (eql <status-bar>)) &key)
- (declare (dylan-results (class <class>) (options (false-or <sequence>))))
-  (values <status-bar-pane> nil))
-
-(define-domain make sealed singleton (<status-bar-pane>))
-(define-domain initialize sealed <status-bar-pane>)
+    ((framem frame-manager) (class (eql 'status-bar)) &rest options &key &allow-other-keys)
+  (declare (ignore framem options))
+  (values 'status-bar-pane nil))
 
 
 ;/ Button box [exclusive-choice] .. [inclusive-choice]
 
-(defclass <button-box>
-    (<gadget-box> <basic-gadget>) () (declare (dylan-modifiers open abstract)))
+(defclass button-box (gadget-box basic-gadget) ())
 
-(defun button-box-selection-mode-class
-    ((selection-mode <selection-mode>)) (declare (dylan-results (class <class>)))
-  (dylan-select selection-mode
-    :|none| => <push-box>
-    :|single| => <radio-box>
-    :|multiple| => <check-box>))
+(defun button-box-selection-mode-class (selection-mode)
+  (ecase selection-mode
+    (:none 'push-box)
+    (:single 'radio-box)
+    (:multiple 'check-box)))
 
-(defmethod make
-    ((class (eql <button-box>)) &rest initargs
-     &key (selection-mode <selection-mode> :|none|) &allow-other-keys) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (button <button-box>)))
-  (apply make (button-box-selection-mode-class selection-mode) initargs))
+(defun make-button-box (&rest initargs &key (selection-mode :none) &allow-other-keys)
+  (let ((options (copy-list initargs)))
+    (remf options :selection-mode)
+    (apply #'make-instance (button-box-selection-mode-class selection-mode) options)))
 
 
 ;/ Push box
 
-(defclass <push-box>
-    (<action-gadget-mixin>
-     <button-box>
-     <basic-value-gadget>) () (declare (dylan-modifiers open abstract)))
+; CL: BUTTON-BOX already supplies the action and basic-value mixins.
+(defclass push-box (button-box) ())
 
-(defmethod gadget-selection-mode
-    ((box <push-box>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (selection-mode <selection-mode>)))
-  :|none|)
+(defmethod gadget-selection-mode ((box push-box)) :none)
 
 
 ;/ Radio boxes
 
 ; Radio box [exclusive-choice] .. [inclusive-choice]
-(defclass <radio-box>
-    (<gadget-selection-mixin>
-     <action-gadget-mixin>
-     <button-box>) () (declare (dylan-modifiers open abstract)))
+(defclass radio-box (gadget-selection-mixin button-box) ())
 
-(defmethod gadget-selection-mode
-    ((box <radio-box>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (selection-mode <selection-mode>)))
-  :|single|)
+(defmethod gadget-selection-mode ((box radio-box)) :single)
 
 
 ;/ Check-box
 
-(defclass <check-box>
-    (<gadget-selection-mixin>
-     <action-gadget-mixin>
-     <button-box>) () (declare (dylan-modifiers open abstract)))
+(defclass check-box (gadget-selection-mixin button-box) ())
 
-(defmethod gadget-selection-mode
-    ((box <check-box>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (selection-mode <selection-mode>)))
-  :|multiple|)
+(defmethod gadget-selection-mode ((box check-box)) :multiple)
 
 
 ;/ Some useful default methods
 
-(defmethod collection-gadget-default-label-key
-    (object) (declare (dylan-results (name <string>)))
-  (format-to-string "%s" object))
-
-(defmethod collection-gadget-default-label-key
-    ((string <string>)) (declare (dylan-results (name <string>)))
-  string)
-
-(defmethod collection-gadget-default-label-key
-    ((n <integer>)) (declare (dylan-results (name <string>)))
-  (integer-to-string n))
-
-
-(defmethod collection-gadget-default-value-key
-    (object) (declare (dylan-results value))
-  object)
-
+(defmethod collection-gadget-default-label-key (object) (princ-to-string object))
+(defmethod collection-gadget-default-label-key ((string string)) string)
+(defmethod collection-gadget-default-label-key ((n integer)) (write-to-string n :base 10 :radix nil))
+(defmethod collection-gadget-default-value-key (object) object)
 
 ;/ Event handling
 
-(defclass <selection-changed-gadget-event> (<gadget-event>) ((dylan-slot
-  sealed constant slot event-selection :: <sequence> ,
-    :required-init-keyword :selection)) (declare (dylan-modifiers sealed)))
+(defconstant +collection-row-height+ 20)
+(defgeneric collection-header-height (gadget))
+(defmethod collection-header-height ((gadget basic-choice-gadget)) 0)
 
-(define-domain make sealed singleton (<selection-changed-gadget-event>))
-(define-domain initialize sealed <selection-changed-gadget-event>)
+(defmethod activate-gadget ((gadget basic-choice-gadget))
+  (when (gadget-enabled-p gadget)
+    (execute-activate-callback gadget (gadget-client gadget) (gadget-id gadget))))
 
-(defmethod handle-event
-    ((gadget <gadget-selection-mixin>)
-     (event <selection-changed-gadget-event>)) (declare (dylan-results))
-  (setf (gadget-selection gadget :do-callback? t) (event-selection event)))
+(defun collection-click-index (gadget index event)
+  (let ((old (gadget-selection gadget))
+        (state (event-modifier-state event)))
+    (ecase (gadget-selection-mode gadget)
+      (:none nil)
+      (:single (gadget-selection-setter (vector index) gadget :do-callback-p t))
+      (:multiple
+       (unless (typep event 'double-click-event)
+         (cond ((logtest +shift-key+ state)
+                (let ((start (min (selection-anchor gadget) index))
+                      (end (max (selection-anchor gadget) index)))
+                  (gadget-selection-setter
+                   (coerce (loop for i from start to end collect i) 'vector)
+                   gadget :do-callback-p t)))
+               ((logtest +control-key+ state)
+                (gadget-selection-setter
+                 (if (find index old) (remove index old) (concatenate 'vector old (vector index)))
+                 gadget :do-callback-p t))
+               (t (gadget-selection-setter (vector index) gadget :do-callback-p t))))))
+    (unless (logtest +shift-key+ state) (setf (selection-anchor gadget) index))
+    (when (typep event 'double-click-event) (activate-gadget gadget))
+    t))
 
-(defun distribute-selection-changed-callback
-    ((gadget <gadget-selection-mixin>) (selection <sequence>)) (declare (dylan-results))
-  (distribute-event (port gadget)
-                   (make <selection-changed-gadget-event>
-                        :selection selection
-                        :gadget gadget)))
+(defgeneric collection-click (gadget x y event))
+(defmethod collection-click ((gadget basic-choice-gadget) x y event)
+  (declare (ignore x))
+  (let ((index (floor (- y (collection-header-height gadget)) +collection-row-height+)))
+    (when (< -1 index (length (gadget-items gadget)))
+      (collection-click-index gadget index event))))
+
+(defmethod handle-event ((gadget basic-choice-gadget) (event button-press-event))
+  (when (gadget-enabled-p gadget)
+    (cond ((eql (button-mask (event-button event)) +left-button+)
+           (focus-gadget gadget)
+           (collection-click gadget (event-x event) (event-y event) event))
+          ((eql (button-mask (event-button event)) +right-button+)
+           (execute-popup-menu-callback gadget (gadget-client gadget) (gadget-id gadget) gadget
+                                        :x (event-x event) :y (event-y event))
+           t))))
+
+(defmethod handle-event ((gadget basic-choice-gadget) (event key-press-event))
+  (when (and (gadget-enabled-p gadget)
+             (zerop (logand (event-modifier-state event)
+                            (logior +control-key+ +alt-key+ +super-key+))))
+    (let ((key (event-key-name event))
+          (count (length (gadget-items gadget))))
+      (cond ((member key '(:return :kp-enter))
+             (activate-gadget gadget) t)
+            ((and (plusp count) (not (eq (gadget-selection-mode gadget) :none))
+                  (member key '(:left :right :up :down :home :end)))
+             (let* ((selection (gadget-selection gadget))
+                    (current (if (plusp (length selection))
+                                 (aref selection (1- (length selection)))
+                                 (selection-anchor gadget)))
+                    (next (case key
+                            (:home 0) (:end (1- count))
+                            ((:left :up) (max 0 (1- current)))
+                            ((:right :down) (min (1- count) (1+ current))))))
+               (when (and (eq (gadget-selection-mode gadget) :multiple)
+                          (logtest +shift-key+ (event-modifier-state event)))
+                 (let ((start (min (selection-anchor gadget) next))
+                       (end (max (selection-anchor gadget) next)))
+                   (gadget-selection-setter
+                    (coerce (loop for i from start to end collect i) 'vector)
+                    gadget :do-callback-p t)))
+               (unless (logtest +shift-key+ (event-modifier-state event))
+                 (setf (selection-anchor gadget) next))
+               (unless (and (eq (gadget-selection-mode gadget) :multiple)
+                            (logtest +shift-key+ (event-modifier-state event)))
+                 (gadget-selection-setter (vector next) gadget :do-callback-p t))
+               t))
+            ((eq key :space)
+             (when (plusp count)
+               (collection-click-index gadget (selection-anchor gadget) event)
+               t))))))
+
+(defgeneric paint-collection-row (gadget medium item index y selected-p))
+(defmethod paint-collection-row ((gadget basic-choice-gadget) medium item index y selected-p)
+  (declare (ignore index))
+  (draw-text medium (collection-gadget-item-label gadget item) 6 (+ y 15)
+             :color (if selected-p #xffffff #x222222)))
+
+(defmethod paint-sheet ((gadget basic-choice-gadget) (medium medium) region)
+  (declare (ignore region))
+  (multiple-value-bind (width height) (sheet-size gadget)
+    (draw-rectangle medium 0 0 width height :filled t :color #xffffff)
+    (loop with selection = (gadget-selection gadget)
+          for item across (gadget-items gadget) for index from 0
+          for y from (collection-header-height gadget) by +collection-row-height+
+          while (< y height)
+          for selected-p = (and (not (eq (gadget-selection-mode gadget) :none))
+                                (find index selection))
+          do (when selected-p
+               (draw-rectangle medium 1 y (1- width) (min (+ y +collection-row-height+) height)
+                               :filled t :color #x3265a0))
+             (paint-collection-row gadget medium item index y selected-p))
+    (when (and (> width 1) (> height 1))
+      (draw-rectangle medium 0 0 (1- width) (1- height) :filled nil :color #x888888))))

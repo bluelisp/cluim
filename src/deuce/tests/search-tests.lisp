@@ -5,91 +5,35 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-test simple-search-test
-  (let ((p1 "test")))
-  (let ((p2 "frob")))
-  (let ((source "this is a simple test source string")))
-  (funcall ; Reverse
-  check-equal "Find a matching substring"
-              (string-search p1 source) 17)
-  (check-equal "Find a matching substring starting at 5"
-              (string-search p1 source :start 5) 17)
-  (check-equal "Find a matching substring ending at 25"
-              (string-search p1 source :start 5 :end 25) 17)
-  (check-equal "Miss on a non-matching substring"
-              (string-search p2 source) nil)
-  (check-equal "Miss on a non-matching substring starting at 5"
-              (string-search p2 source :start 5) nil)
-  (check-equal "Miss on a non-matching substring ending at 25"
-              (string-search p2 source :start 5 :end 25) nil)
-  (check-equal "Find an upcased substring"
-              (string-search (as-uppercase p1) source) 17)
-  (check-equal "Find an upcased substring starting at 5"
-              (string-search (as-uppercase p1) source :start 5) 17)
-  (check-equal "Find an upcased substring ending at 25"
-              (string-search (as-uppercase p1) source :start 5 :end 25) 17)
-  (check-equal "Miss on an upcased substring"
-              (string-search (as-uppercase p1) source :test =) nil)
-  (check-equal "Miss on an upcased substring starting at 5"
-              (string-search (as-uppercase p1) source :start 5 :test =) nil)
-  (check-equal "Miss on an upcased substring ending at 25"
-              (string-search (as-uppercase p1) source :start 5 :end 25 :test =) nil)
-  (funcall ; Reverse
-  check-equal "Find a matching substring"
-              (string-reverse-search p1 source) 17)
-  (check-equal "Find a matching substring starting at 5"
-              (string-reverse-search p1 source :start 5) 17)
-  (check-equal "Find a matching substring ending at 25"
-              (string-reverse-search p1 source :start 5 :end 25) 17)
-  (check-equal "Miss on a non-matching substring"
-              (string-reverse-search p2 source) nil)
-  (check-equal "Miss on a non-matching substring starting at 5"
-              (string-reverse-search p2 source :start 5) nil)
-  (check-equal "Miss on a non-matching substring ending at 25"
-              (string-reverse-search p2 source :start 5 :end 25) nil)
-  (check-equal "Find an upcased substring"
-              (string-reverse-search (as-uppercase p1) source) 17)
-  (check-equal "Find an upcased substring starting at 5"
-              (string-reverse-search (as-uppercase p1) source :start 5) 17)
-  (check-equal "Find an upcased substring ending at 25"
-              (string-reverse-search (as-uppercase p1) source :start 5 :end 25) 17)
-  (check-equal "Miss on an upcased substring"
-              (string-reverse-search (as-uppercase p1) source :test =) nil)
-  (check-equal "Miss on an upcased substring starting at 5"
-              (string-reverse-search (as-uppercase p1) source :start 5 :test =) nil)
-  (check-equal "Miss on an upcased substring ending at 25"
-              (string-reverse-search (as-uppercase p1) source :start 5 :end 25 :test =) nil))
 
-(define-test boyer-search-test
-  (let ((p1 "test")))
-  (let ((p2 "frob")))
-  (let ((source "this is a boyer test source string")))
-  (funcall ; Reverse
-  check-equal "Find a matching substring"
-              (boyer-search p1 source) 16)
-  (check-equal "Find a matching substring starting at 5"
-              (boyer-search p1 source :start 5) 16)
-  (check-equal "Find a matching substring ending at 25"
-              (boyer-search p1 source :start 5 :end 25) 16)
-  (check-equal "Miss on a non-matching substring"
-              (boyer-search p2 source) nil)
-  (check-equal "Miss on a non-matching substring starting at 5"
-              (boyer-search p2 source :start 5) nil)
-  (check-equal "Miss on a non-matching substring ending at 25"
-              (boyer-search p2 source :start 5 :end 25) nil)
-  (check-equal "Find an upcased substring"
-              (boyer-search (as-uppercase p1) source) 16)
-  (check-equal "Find an upcased substring starting at 5"
-              (boyer-search (as-uppercase p1) source :start 5) 16)
-  (check-equal "Find an upcased substring ending at 25"
-              (boyer-search (as-uppercase p1) source :start 5 :end 25) 16)
-  (check-equal "Miss on an upcased substring"
-              (boyer-search (as-uppercase p1) source :test =) nil)
-  (check-equal "Miss on an upcased substring starting at 5"
-              (boyer-search (as-uppercase p1) source :start 5 :test =) nil)
-  (check-equal "Miss on an upcased substring ending at 25"
-              (boyer-search (as-uppercase p1) source :start 5 :end 25 :test =) nil))
+(in-package #:cluim.deuce-tests)
 
-(define-suite search-suite
-  test simple-search-test
-  test boyer-search-test)
+(defun check-reference-search (function source index)
+  (dolist (bounds '(nil (:start 5) (:start 5 :end 25)))
+    (assert (= index (apply function "test" source bounds)))
+    (assert (null (apply function "frob" source bounds)))
+    (assert (= index (apply function "TEST" source bounds)))
+    (assert (null (apply function "TEST" source :test #'char= bounds))))
+  (assert (null (funcall function "test" source :end (+ 3 index)))))
+
+(defun simple-search-test ()
+  ; Reverse
+  (check-reference-search #'string-search "this is a simple test source string" 17)
+  ; Reverse
+  (check-reference-search #'string-reverse-search "this is a simple test source string" 17))
+
+(defun boyer-search-test ()
+  ; Reverse
+  (check-reference-search #'boyer-search "this is a boyer test source string" 16))
+
+(defun search-suite ()
+  (simple-search-test)
+  (boyer-search-test)
+  (assert (= 3 (string-reverse-search "" "test" :end 3)))
+  (assert (= 2 (boyer-search "aaab" "aaaaab")))
+  (let ((b (make-buffer :text (format nil "testify test~%Test testing"))))
+    (assert (bp= (at b 0 8) (buffer-search (at b 0 0) "test" :whole-word t)))
+    (assert (bp= (at b 1 0) (buffer-search (interval-end-bp b) "test" :whole-word t :reverse t)))
+    (assert (bp= (at b 0 8) (buffer-search (at b 1 0) "test" :reverse t)))
+    (assert (not (buffer-search (at b 1 0) "test" :test #'char= :whole-word t)))
+    (assert (not (buffer-search (at b 0 0) (format nil "test~%Test"))))))

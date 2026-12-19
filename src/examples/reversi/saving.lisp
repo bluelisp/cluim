@@ -5,82 +5,59 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(setf ; this file contains changes to the reversi example.
+
+(in-package #:cluim.reversi)
+
+; this file contains changes to the reversi example.
 ; it adds the functionality of saving/loading games.
 
-*changed2?* t)
+(defun number-for-piece (piece)
+  (ecase piece (:white 1) (:black 2) ((nil) 0)))
 
-(defmethod number-for-piece
-    ((piece <piece>)) (declare (dylan-results (int <integer>)))
-  (dylan-select piece
-    :|white| => 1
-    :|black| => 2
-    otherwise => 0))
+(defun piece-for-number (number)
+  (ecase number (1 :white) (2 :black) (0 nil)))
 
-(defmethod piece-for-number
-    ((int <integer>)) (declare (dylan-results (piece <piece>)))
-  (dylan-select int
-    1 => :|white|
-    2 => :|black|
-    otherwise => nil))
+(defun reversi-square-write-data (square stream)
+  (write-byte (number-for-piece square) stream))
 
-(defmethod reversi-square-write-data
-    ((square <piece>) (stream <file-stream>))
- (declare (dylan-results))
-  (write-element stream (number-for-piece square)))
+(defun reversi-board-write-data (board stream)
+  (map nil (lambda (square) (reversi-square-write-data square stream))
+       (reversi-board-squares board)))
 
-(defmethod reversi-board-write-data
-    ((board <reversi-board>) (stream <file-stream>))
- (declare (dylan-results))
-  (let ((squares (reversi-board-squares board))))
-  (loop for square from 0 below size (squares) do
-    (reversi-square-write-data (aref squares square) stream)))
+(defun reversi-board-read-data (board stream)
+  (map-into (reversi-board-squares board) (lambda () (piece-for-number (read-byte stream)))))
 
-(defmethod reversi-board-read-data
-    ((board <reversi-board>) (stream <file-stream>))
- (declare (dylan-results))
-  (let ((squares (reversi-board-squares board))))
-  (loop for square from 0 below size (squares) do
-    (let ((this (read-element stream))))
-    (setf (aref squares square) (piece-for-number this))))
+(defun reversi-game-encode-players (game stream)
+  (write-byte (game-players game) stream)
+  (write-byte (number-for-piece (game-player game)) stream))
 
-(defmethod reversi-game-encode-players
-    ((game <reversi-game>) (stream <file-stream>)) (declare (dylan-results))
-  (let ((players (%players game))))
-  (let ((player (%player game))))
-  (write-element stream players)
-  (write-element stream (number-for-piece player)))
-
-(defmethod reversi-game-write-data
-    ((game <reversi-game>) (stream <file-stream>))
- (declare (dylan-results))
-  (let ((board (reversi-game-board game))))
-  (reversi-board-write-data board stream)
+(defun reversi-game-write-data (game stream)
+  (reversi-board-write-data (reversi-game-board game) stream)
   (reversi-game-encode-players game stream))
 
-(defmethod reversi-game-decode-players
-    ((game <reversi-game>) (stream <file-stream>)) (declare (dylan-results))
-  (setf (%players game) (read-element stream))
-  (setf (%player game) (piece-for-number (read-element stream))))
+(defun reversi-game-decode-players (stream)
+  (let ((players (read-byte stream))
+        (player (piece-for-number (read-byte stream))))
+    (check-type players (integer 0 2))
+    (check-type player player)
+    (values players player)))
 
-(defmethod reversi-game-read-data
-    ((game <reversi-game>) (stream <file-stream>))
- (declare (dylan-results))
-  (let ((board (reversi-game-board game))))
-  (reversi-board-read-data board stream)
-  (reversi-game-decode-players game stream))
+(defun reversi-game-read-data (game stream)
+  ;; Decode and validate before replacing the current position.
+  (let ((board (make-instance 'reversi-board :size (reversi-game-size game))))
+    (reversi-board-read-data board stream)
+    (multiple-value-bind (players player) (reversi-game-decode-players stream)
+      (when (read-byte stream nil)
+        (error "The file has extra data or a different board size."))
+      (copy-board (reversi-game-board game) board)
+      (setf (game-players game) players (game-player game) player (human-player game) player))))
 
-(defmethod reversi-game-save-game
-    ((game <reversi-game>) (file <pathname>)) (declare (dylan-results))
-  (let ((file-stream (make <file-stream> :locator file :direction :|output|
-           :element-type <byte>))))
-  (reversi-game-write-data game file-stream)
-  (close file-stream))
+(defun reversi-game-save-game (game file)
+  (with-open-file (stream file :direction :output :element-type '(unsigned-byte 8)
+                         :if-exists :supersede)
+    (reversi-game-write-data game stream)))
 
-(defmethod reversi-game-load-game
-    ((game <reversi-game>) (file <pathname>)) (declare (dylan-results))
-  (let ((file-stream (make <file-stream> :locator file :direction :|input|
-                         :element-type <byte>))))
-  (reversi-game-read-data game file-stream)
-  (close file-stream)
+(defun reversi-game-load-game (game file)
+  (with-open-file (stream file :direction :input :element-type '(unsigned-byte 8))
+    (reversi-game-read-data game stream))
   (note-game-updated game))

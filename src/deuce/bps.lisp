@@ -5,280 +5,222 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim.deuce)
+
 ;/ BPs, that is, buffer pointers
 
-(define-protocol <<bp>>
-  getter (bp-line
-    bp :: <bp>) (=> line :: <line>)
-  setter (bp-line-setter
-    line :: <line> bp :: <bp>) (=> line :: <line>)
-  getter (bp-index
-    bp :: <bp>) (=> index :: <integer>)
-  setter (bp-index-setter
-    index :: <integer> bp :: <bp>) (=> index :: <integer>)
-  getter (bp-buffer
-    bp :: <bp>) (=> buffer :: <buffer>)
-  setter (bp-buffer-setter
-    buffer :: <buffer> bp :: <bp>) (=> buffer :: <buffer>)
-  getter (bp-character
-    bp :: <bp>) (=> char :: <character>)
-  setter (bp-character-setter
-    char :: <character> bp :: <bp>) (=> char :: <character>)
-  function (simple-bp?
-    bp :: <bp>) (=> simple? :: <boolean>)
-  function (moving-bp?
-    bp :: <bp>) (=> moving? :: <boolean>)
-  function (bp-less?
-    bp1 :: <bp> bp2 :: <bp>) (=> less? :: <boolean>)
-  function (bp-greater?
-    bp1 :: <bp> bp2 :: <bp>) (=> greater? :: <boolean>)
-  function (copy-bp
-     bp :: <bp>) (=> new-bp :: <bp>)
-  function (move-bp!
-    bp :: <bp> line :: <line> index :: <integer>) (=> bp :: <bp>)
-  function (kill-bp!
-    bp :: <bp>) (=>))
+(defgeneric bp-line (bp))
+(defgeneric (setf bp-line) (line bp))
+(defgeneric bp-index (bp))
+(defgeneric (setf bp-index) (index bp))
+(defgeneric bp-buffer (bp))
+(defgeneric (setf bp-buffer) (buffer bp))
+(defgeneric bp-character (bp))
+(defgeneric (setf bp-character) (char bp))
+(defgeneric simple-bp-p (bp))
+(defgeneric moving-bp-p (bp))
+(defgeneric bp< (bp1 bp2))
+(defgeneric bp> (bp1 bp2))
+(defgeneric copy-bp (bp &key moving))
+(defgeneric move-bp! (bp line index))
+(defgeneric kill-bp! (bp))
 
 ; A BP ("buffer pointer") points to a line and an index in the line.
 ; "Moving" BPs will get this index updated as insertions and deletions
 ; take place within the same line.
-(defclass <basic-bp> (<bp>) ((dylan-slot                ; _not_ open!
-  sealed slot bp-line :: <basic-line> ,
-    :required-init-keyword :line) (dylan-slot
-  sealed slot bp-index :: <integer> ,
-    :required-init-keyword :index)) (declare (dylan-modifiers abstract primary)))
+(defclass basic-bp (bp) (                ; _not_ open!
+  (line :initarg :line :reader bp-line)
+  (index :initarg :index :reader bp-index)))
 
-(defmethod make
-    ((class (eql <bp>)) &rest initargs &key (buffer nil) (moving? nil) &allow-other-keys) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (bp <basic-bp>)))
-  (let ((class (cond (buffer
-                (cond (moving? <permanent-moving-bp>) (t <permanent-bp>)))
-              (t
-                (cond (moving? <simple-moving-bp>) (t <simple-bp>)))))))
-  (apply make class initargs))
+(defun bp-class (buffer moving)
+  (if buffer
+      (if moving 'permanent-moving-bp 'permanent-bp)
+      (if moving 'simple-moving-bp 'simple-bp)))
+
+(defun check-position (line index)
+  (unless (and (line-number line) (integerp index) (<= 0 index (line-length line)))
+    (error "Invalid column ~S or detached line ~S." index line)))
 
 ; Simple, error-checking interface to create a <simple-bp>
-(defun make-bp
-    ((line <basic-line>) (index <integer>)) (declare (dylan-modifiers inline)) (declare (dylan-results (bp <simple-bp>)))
-  (assert (and (>= index 0) (<= index (line-length line)))
-         "Index %d is out of range for line %= in 'make-bp'" index line)
-  (make <simple-bp> :line line :index index))
+(defun make-bp (line index &key moving buffer)
+  (check-position line index)
+  (when (and buffer (not (eq buffer (owner line)))) (error "Foreign line."))
+  (apply #'make-instance (bp-class buffer moving) :line line :index index
+         (when buffer (list :buffer buffer))))
 
-(defmethod =
-    ((bp1 <basic-bp>) (bp2 <basic-bp>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (equal? <boolean>)))
-  (and (and (eq (bp-line bp1) (bp-line bp2))
-  (equal (bp-index bp1) (bp-index bp2)))
-  (eq (bp-buffer bp1) (bp-buffer bp2))))
+(defun bp= (a b) (and (eq (bp-line a) (bp-line b)) (= (bp-index a) (bp-index b))))
+(defmethod bp< ((a bp) (b bp))
+  (unless (eq (bp-buffer a) (bp-buffer b)) (error "Points in different buffers."))
+  (check-position (bp-line a) (bp-index a))
+  (check-position (bp-line b) (bp-index b))
+  (if (eq (bp-line a) (bp-line b)) (< (bp-index a) (bp-index b))
+      (< (line-number (bp-line a)) (line-number (bp-line b)))))
 
-(defmethod bp-less?
-    ((bp1 <basic-bp>) (bp2 <basic-bp>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (less? <boolean>)))
-  (assert (eq (bp-buffer bp1) (bp-buffer bp2))
-         "'bp-less?' can't compare BPs from two different buffers: %= and %=" bp1 bp2)
-  (let ((line1 (bp-line bp1))))
-  (let ((line2 (bp-line bp2))))
-  (cond ((eq line1 line2)
-    (< (bp-index bp1) (bp-index bp2)))
-  (t
-    (line-less? (bp-buffer bp1) line1 line2))))
+(defmethod bp> ((bp1 bp) (bp2 bp))
+  (bp< bp2 bp1))
 
-(defmethod bp-greater?
-    ((bp1 <basic-bp>) (bp2 <basic-bp>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (greater? <boolean>)))
-  (assert (eq (bp-buffer bp1) (bp-buffer bp2))
-         "'bp-greater?' can't compare BPs from two different buffers: %= and %=" bp1 bp2)
-  (let ((line1 (bp-line bp1))))
-  (let ((line2 (bp-line bp2))))
-  (cond ((eq line1 line2)
-    (> (bp-index bp1) (bp-index bp2)))
-  (t
-    (not (line-less? (bp-buffer bp1) line1 line2)))))
-
-(defun order-bps
-    ((bp1 <basic-bp>) (bp2 <basic-bp>)) (declare (dylan-modifiers inline)) (declare (dylan-results (sbp <basic-bp>) (ebp <basic-bp>)))
-  (cond ((or (equal bp1 bp2) (bp-less? bp1 bp2)) (values bp1 bp2))
-  (t (values bp2 bp1))))
+(defun order-bps (bp1 bp2)
+  (if (bp< bp2 bp1) (values bp2 bp1) (values bp1 bp2)))
 
 
 ; Moving BPs get their line and index updated as insertions and
 ; deletions occur
-(defclass <moving-bp-mixin> (<bp>) () (declare (dylan-modifiers open abstract)))
+(defclass moving-bp-mixin (bp)
+  ((moving :initform t :reader moving-bp-p)))
 
-(defmethod initialize
-    ((bp <moving-bp-mixin>) &key) (declare (dylan-results))
-  (next-method)
-  (funcall ; This line needs to keep track of the new BP
-  push! (line-bps (bp-line bp)) bp))
+(defmethod initialize-instance :after ((bp moving-bp-mixin) &key)
+  (push bp ; This line needs to keep track of the new BP
+        (line-bps (bp-line bp))))
 
-(defmethod moving-bp?
-    ((bp <basic-bp>)) (declare (dylan-modifiers sealed inline)) (declare (dylan-results (moving? (singleton nil))))
-  nil)
-
-(defmethod moving-bp?
-    ((bp <moving-bp-mixin>)) (declare (dylan-modifiers sealed inline)) (declare (dylan-results (moving? (singleton t))))
-  t)
+(defmethod moving-bp-p ((bp basic-bp)) nil)
 
 
 ; A simple BP is associated with the "current" buffer, that is, when
 ; you call 'bp-buffer' on a simple BP, you get the value of *buffer*
-(defclass <simple-bp> (<basic-bp>) () (declare (dylan-modifiers sealed)))
+(defclass simple-bp (basic-bp) ())
 
-(defclass <simple-moving-bp> (<moving-bp-mixin> <simple-bp>) () (declare (dylan-modifiers sealed)))
+(defclass simple-moving-bp (moving-bp-mixin simple-bp) ())
 
-(defmethod bp-buffer
-    ((bp <simple-bp>)) (declare (dylan-modifiers sealed inline)) (declare (dylan-results (buffer <basic-buffer>)))
-  *buffer*)
+;;; A vector line has one owner, so no dynamic *buffer* binding is needed.
+(defmethod bp-buffer ((bp simple-bp))
+  (owner (bp-line bp)))
 
-(defmethod copy-bp
-    ((bp <simple-bp>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (new-bp <simple-bp>)))
-  (make <simple-bp>
-       :line (bp-line bp) :index (bp-index bp)
-       :moving? (moving-bp? bp)))
+(defmethod copy-bp ((bp simple-bp) &key (moving (moving-bp-p bp)))
+  (make-bp (bp-line bp) (bp-index bp) :moving moving))
 
-(defmethod simple-bp?
-    ((bp <simple-bp>)) (declare (dylan-modifiers sealed inline)) (declare (dylan-results (simple? (singleton t))))
-  t)
+(defmethod simple-bp-p ((bp simple-bp)) t)
 
 
 ; A permanent BP is associated with a given buffer
-(defclass <permanent-bp> (<basic-bp>) ((dylan-slot
-  sealed slot bp-buffer :: <basic-buffer> ,
-    :required-init-keyword :buffer)) (declare (dylan-modifiers sealed)))
+(defclass permanent-bp (basic-bp)
+  ((buffer :initarg :buffer :reader bp-buffer)))
 
-(defclass <permanent-moving-bp> (<moving-bp-mixin> <permanent-bp>) () (declare (dylan-modifiers sealed)))
+(defclass permanent-moving-bp (moving-bp-mixin permanent-bp) ())
 
-(defmethod copy-bp
-    ((bp <permanent-bp>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (new-bp <permanent-bp>)))
-  (make <permanent-bp>
-       :line (bp-line bp) :index (bp-index bp) :buffer (bp-buffer bp)
-       :moving? (moving-bp? bp)))
+(defmethod copy-bp ((bp permanent-bp) &key (moving (moving-bp-p bp)))
+  (make-bp (bp-line bp) (bp-index bp) :buffer (bp-buffer bp) :moving moving))
 
-(defmethod simple-bp?
-    ((bp <permanent-bp>)) (declare (dylan-modifiers sealed inline)) (declare (dylan-results (simple? (singleton nil))))
-  nil)
+(defmethod simple-bp-p ((bp permanent-bp)) nil)
 
-(defmethod as
-    ((class (subclass <permanent-bp>)) (bp <simple-bp>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (bp <permanent-bp>)))
-  (make <permanent-bp>
-       :line (bp-line bp) :index (bp-index bp) :buffer (bp-buffer bp)
-       :moving? (moving-bp? bp)))
+(defgeneric as-permanent-bp (bp))
+(defmethod as-permanent-bp ((bp simple-bp))
+  (make-bp (bp-line bp) (bp-index bp) :buffer (bp-buffer bp) :moving (moving-bp-p bp)))
 
-(defmethod as
-    ((class (subclass <permanent-bp>)) (bp <permanent-bp>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (bp <permanent-bp>)))
-  bp)
+(defmethod as-permanent-bp ((bp permanent-bp)) bp)
 
 
 ;/ Seal the domains on BPs
 
-(define-domain make sealed singleton (<simple-bp>))
-(define-domain initialize sealed <simple-bp>)
-
-(define-domain make sealed singleton (<simple-moving-bp>))
-(define-domain initialize sealed <simple-moving-bp>)
-
-(define-domain make sealed singleton (<permanent-bp>))
-(define-domain initialize sealed <permanent-bp>)
-
-(define-domain make sealed singleton (<permanent-moving-bp>))
-(define-domain initialize sealed <permanent-moving-bp>)
+;;; CLOS has no sealed domains. All four constructors share MAKE-BP.
 
 
 ;/ BP motion
 
-(defmethod move-bp!
-    ((bp <basic-bp>) (line <basic-line>) (index <integer>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (bp <basic-bp>)))
-  (let ((old-line (bp-line bp))))
-  (assert (and (>= index 0) (<= index (line-length line)))
-         "Index %d is out of range for line %= in 'move-bp!'" index line)
-  (cond ((eq line old-line)
-    (setf (bp-index bp) index))
-  (t
-    (when (moving-bp? bp)
-      (setf (funcall ; It's a moving BP, need to update BP relocation list
-      line-bps old-line) (remove! (line-bps old-line) bp))
-      (push! (line-bps line) bp))
-    (setf (bp-line bp) line)
-    (setf (bp-index bp) index)))
-  bp)
+(defun check-not-boundary (point)
+  (let ((buffer (bp-buffer point)))
+    (when (or (eq point (interval-start-bp buffer)) (eq point (interval-end-bp buffer)))
+      (error "Copy buffer boundaries before moving or releasing them."))))
+
+(defun relocate (point line index)
+  (when (and (moving-bp-p point) (not (eq line (bp-line point))))
+    (setf (line-bps (bp-line point)) ; It's a moving BP, need to update BP relocation list
+          (delete point (line-bps (bp-line point))))
+    (push point (line-bps line)))
+  (setf (slot-value point 'line) line (slot-value point 'index) index)
+  point)
+
+(defmethod move-bp! ((point bp) line index)
+  (check-not-boundary point)
+  (check-position line index)
+  (unless (eq (owner line) (bp-buffer point)) (error "Foreign line."))
+  (relocate point line index))
+
+(defmethod (setf bp-line) ((line basic-line) (bp basic-bp))
+  (move-bp! bp line (bp-index bp))
+  line)
+
+(defmethod (setf bp-index) ((index integer) (bp basic-bp))
+  (move-bp! bp (bp-line bp) index)
+  index)
+
+(defmethod (setf bp-buffer) ((buffer buffer) (bp permanent-bp))
+  (unless (eq buffer (owner (bp-line bp))) (error "Foreign line."))
+  (setf (slot-value bp 'buffer) buffer))
 
 ; Ensure no line is hanging onto this BP
-(defmethod kill-bp!
-    ((bp <basic-bp>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (when (moving-bp? bp)
-    (let ((line (bp-line bp))))
-    (setf (line-bps line) (remove! (line-bps line) bp))))
+(defmethod kill-bp! ((point bp))
+  (check-not-boundary point)
+  (let ((line (bp-line point)))
+    (when (moving-bp-p point)
+      (setf (line-bps line) (delete point (line-bps line))
+            (slot-value point 'moving) nil))))
 
 
 ; This "works" on diagram lines due to the default method for 'line-contents'
-(defmethod bp-character
-    ((bp <basic-bp>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (char <byte-character>)))
-  (let ((line (bp-line bp))))
-  (let ((index (bp-index bp))))
-  (cond ((equal index (line-length line))
-    #\Newline)
-  (t
-    (aref (line-contents line) index))))
+(defmethod bp-character ((bp basic-bp))
+  (let ((line (bp-line bp)) (index (bp-index bp)))
+    (if (= index (line-length line))
+        #\Newline
+        (char (line-string line) index))))
 
 ; NB: You can't insert '\n' this way!
 ; Also note that the caller is responsible for calling 'note-line-changed'
-(defmethod bp-character-setter
-    ((char <byte-character>) (bp <basic-bp>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (char <byte-character>)))
-  (assert (not (eq char #\Newline))
-         "'bp-character-setter' can't insert newline characters")
-  (let ((line (bp-line bp))))
-  (let ((index (bp-index bp))))
-  (setf (aref (line-contents line) index) char))
+;;; In CL the setter uses the buffer change record, including line notification.
+(defmethod (setf bp-character) ((character character) (point basic-bp))
+  (when (or (char= character #\Newline) (= (bp-index point) (line-length (bp-line point))))
+    (error "Use INSERT! or DELETE! for newlines."))
+  (let ((end (copy-bp point :moving nil)))
+    (replace-interval! (make-interval point (increment-bp! end)) (string character)))
+  character)
 
+(defun bp-character-before (point)
+  (if (zerop (bp-index point)) #\Newline (char (line-string (bp-line point)) (1- (bp-index point)))))
 
-(defmethod bp-character-before
-    ((bp <basic-bp>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (char <byte-character>)))
-  (let ((line (bp-line bp))))
-  (let ((index (bp-index bp))))
-  (cond ((equal index 0)
-    #\Newline)
-  (t
-    (aref (line-contents line) (- index 1)))))
-
-(defmethod bp-character-after
-    ((bp <basic-bp>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (char <byte-character>)))
-  (let ((line (bp-line bp))))
-  (let ((index (bp-index bp))))
-  (cond ((equal index (- (line-length line) 1))
-    #\Newline)
-  (t
-    (aref (line-contents line) (+ index 1)))))
+(defun bp-character-after (bp)
+  (let ((line (bp-line bp)) (index (1+ (bp-index bp))))
+    (if (>= index (line-length line)) #\Newline (char (line-string line) index))))
 
 
 ; Intended only to compare against strings within a single line.
 ; So don't bother comparing against strings with '\n' in them...
-(defmethod bp-looking-at?
-    ((bp <basic-bp>) (string <byte-string>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (match? <boolean>)))
-  (let ((line (bp-line bp))))
-  (let ((index (bp-index bp))))
-  (and (text-line? line)
-  (string-equal? (line-contents line) string
-                  :start1 index :end1 (min (+ index (size string)) (line-length line)))))
+(defun bp-looking-at-p (point string)
+  (let ((line (bp-line point)) (index (bp-index point)))
+    (and (text-line-p line)
+         (string-equal string (line-string line) :start2 index
+                       :end2 (min (line-length line) (+ index (length string)))))))
 
-(defmethod bp-looking-at-word?
-    ((bp <basic-bp>) (string <byte-string>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (match? <boolean>)))
-  (let ((line (bp-line bp))))
-  (let ((index (bp-index bp))))
-  (when (text-line? line)
-    (let ((contents (line-contents line))))
-    (let ((_end (min (+ index (size string)) (line-length line)))))
-    (and (string-equal? contents string :start1 index :end1 _end)
-    (or (>= _end (line-length line))
-       (not (equal (word-syntax (aref contents _end)) $word-alphabetic))))))
+(defun bp-looking-at-word-p (bp string &optional (word-syntax #'alphanumericp))
+  (let ((line (bp-line bp)) (end (+ (bp-index bp) (length string))))
+    (and (bp-looking-at-p bp string)
+         (or (>= end (line-length line))
+             (not (funcall word-syntax (char (line-string line) end)))))))
 
-(defmethod bp-looking-at-atom?
-    ((bp <basic-bp>) (string <byte-string>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (match? <boolean>)))
-  (let ((line (bp-line bp))))
-  (let ((index (bp-index bp))))
-  (when (text-line? line)
-    (let ((contents (line-contents line))))
-    (let ((_end (min (+ index (size string)) (line-length line)))))
-    (and (string-equal? contents string :start1 index :end1 _end)
-    (or (>= _end (line-length line))
-       (not (equal (atom-syntax (aref contents _end)) $atom-alphabetic))))))
+(defun bp-looking-at-atom-p (bp string)
+  (bp-looking-at-word-p bp string
+    (lambda (c) (or (alphanumericp c) (find c "!\"#$%&*+-/:<=>?^_|~")))))
+
+(defun bp->char-index (point &key skip-test)
+  "Return the zero-based character index of POINT, counting line terminators."
+  (check-position (bp-line point) (bp-index point))
+  (let* ((line (bp-line point))
+         (before (loop for previous = (line-previous line) then (line-previous previous)
+                       while previous
+                       unless (and skip-test (funcall skip-test previous)) sum (1+ (line-length previous)))))
+    (if (and skip-test (funcall skip-test line))
+        (if (loop for following = (line-next line) then (line-next following)
+                  while following thereis (not (funcall skip-test following)))
+            before
+            (max 0 (1- before)))
+        (+ before (bp-index point)))))
+
+(defun char-index->bp (buffer index &key skip-test (errorp t))
+  "Return a point at zero-based INDEX in BUFFER, including implicit newlines."
+  (check-type index (integer 0))
+  (loop for line = (bp-line (interval-start-bp buffer)) then (line-next line)
+        while line
+        unless (and skip-test (funcall skip-test line))
+          do (let ((length (line-length line)))
+               (when (<= index length) (return (make-bp line index)))
+               (decf index (1+ length)))
+        finally (when errorp (error "Character index is past the buffer end."))))

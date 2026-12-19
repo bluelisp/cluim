@@ -6,444 +6,316 @@
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
 ;/ Text editing gadgets
+(in-package #:cluim)
 
-; Selection change notifications
-(define-protocol <<selection-change-protocol>> <<gadget-protocol>>
-  function (execute-text-selection-changed-callback
-    gadget :: <abstract-gadget> client id) (=>)
-  function (do-execute-text-selection-changed-callback
-    gadget :: <abstract-gadget> client id) (=>)
-  getter (gadget-text-selection-changed-callback
-    gadget :: <abstract-gadget>) (=> callback :: <callback-type>)
-  setter (gadget-text-selection-changed-callback-setter
-    callback :: <callback-type> gadget :: <abstract-gadget>)
- (=> callback :: <callback-type>))
+(export '(text-gadget text-field password-field gadget-text gadget-text-buffer gadget-text-parser
+          gadget-value-printer note-gadget-text-changed text-field-maximum-size
+          text-field-modified-p text-field-size text-field-text text-caret-position
+          text-selection simple-text-range active-text-range text-range text-range-start
+          text-range-end text-range-object character-position position-character selected-text))
 
-(defclass <selection-change-mixin> (<abstract-gadget>) ((dylan-slot
-  sealed slot gadget-text-selection-changed-callback :: <callback-type> = nil ,
-    :init-keyword :text-selection-changed-callback)) (declare (dylan-modifiers open abstract)))
+;;; A text edit changes the buffer immediately; Return or focus loss commits it.
 
-(defmethod execute-text-selection-changed-callback
-    ((gadget <selection-change-mixin>) client id) (declare (dylan-results))
-  (ignore client id)
-  (let ((callback (gadget-text-selection-changed-callback gadget))))
-  (cond (callback
-    (execute-callback gadget callback gadget))
-  (t
-    (do-execute-text-selection-changed-callback gadget client id))))
+(defclass text-gadget (value-gadget)
+  ((value-type :initarg :value-type :initform 'string :reader gadget-value-type)
+   (parser :initarg :parser :initform nil :reader text-parser)
+   (printer :initarg :printer :initform nil :reader value-printer)))
 
-(defmethod do-execute-text-selection-changed-callback
-    ((gadget <selection-change-mixin>) client id) (declare (dylan-results))
-  (ignore client id)
-  nil)
+(defgeneric gadget-text-parser (type text))
+(defgeneric gadget-value-printer (type value))
+(defgeneric selected-text (gadget))
 
+(defmethod gadget-text-parser ((type symbol) text)
+  (case type
+    ((string t) text)
+    (integer (handler-case
+                 (multiple-value-bind (value position) (parse-integer text :junk-allowed t)
+                   (and (= position (length text)) value))
+               (error () nil)))
+    (symbol (and (plusp (length text)) (intern text *package*)))
+    ((real float)
+     (handler-case
+         (let ((*read-eval* nil))
+           (multiple-value-bind (value position) (read-from-string text)
+             (and (= position (length text)) (realp value) value)))
+       (error () nil)))
+    (otherwise (error "Unsupported text value type ~S." type))))
 
-; Protection notifications
-(define-protocol <<protected-gadget-protocol>> <<gadget-protocol>>
-  function (execute-protection-callback
-    gadget :: <abstract-gadget> client id range) (=>)
-  function (do-execute-protection-callback
-    gadget :: <abstract-gadget> client id range) (=>)
-  getter (gadget-protection-callback
-    gadget :: <abstract-gadget>) (=> callback :: <callback-type>)
-  setter (gadget-protection-callback-setter
-    callback :: <callback-type> gadget :: <abstract-gadget>)
- (=> callback :: <callback-type>))
+(defmethod gadget-text-parser ((type class) text)
+  (gadget-text-parser (class-name type) text))
 
-(defclass <protected-gadget-mixin> (<abstract-gadget>) ((dylan-slot
-  sealed slot gadget-protection-callback :: <callback-type> = nil ,
-    :init-keyword :protection-callback)) (declare (dylan-modifiers open abstract)))
+(defmethod gadget-value-printer ((type symbol) value)
+  (case type
+    ((string t) (or value ""))
+    (integer (if value (princ-to-string value) ""))
+    (symbol (if value (symbol-name value) ""))
+    ((real float) (if value (princ-to-string value) ""))
+    (otherwise (error "Unsupported text value type ~S." type))))
 
-(defmethod execute-protection-callback
-    ((gadget <protected-gadget-mixin>) client id range) (declare (dylan-results))
-  (ignore client id)
-  (let ((callback (gadget-protection-callback gadget))))
-  (cond (callback
-    (execute-callback gadget callback gadget range))
-  (t
-    (do-execute-protection-callback gadget client id range))))
+(defmethod gadget-value-printer ((type class) value)
+  (gadget-value-printer (class-name type) value))
 
-(defmethod do-execute-protection-callback
-    ((gadget <protected-gadget-mixin>) client id range) (declare (dylan-results))
-  (ignore client id range)
-  nil)
+(defgeneric note-gadget-text-changed (gadget))
+(defmethod note-gadget-text-changed ((gadget text-gadget)) nil)
 
-
-;/ Text gadget protocols and support classes
-
-(defclass <text-gadget> (<value-gadget>) () (declare (dylan-modifiers open abstract)))
-
-(defclass <text-range> (<object>) () (declare (dylan-modifiers open abstract)))
-
-(define-protocol <<text-field-protocol>> <<value-gadget-protocol>>
-  getter (gadget-text
-    gadget :: <text-gadget>) (=> text :: <string>)
-  setter (gadget-text-setter
-    text :: <string> gadget :: <text-gadget> &key do-callback?)
- (=> text :: <string>)
-  getter (gadget-text-buffer
-    gadget :: <text-gadget>) (=> text :: <string>)
-  setter (gadget-text-buffer-setter
-    text :: <string> gadget :: <text-gadget>)
- (=> text :: <string>)
-  function (note-gadget-text-changed
-    gadget :: <text-gadget>) (=>)
-  function (gadget-text-parser
-    type :: <type> text :: <string>) (=> value)
-  function (gadget-value-printer
-    type :: <type> value) (=> text :: <string>)
-  ; Get and set the current selection
-  function (text-selection
-    gadget :: <text-gadget>) (=> range :: (type-union <text-range> (one-of nil)))
-  function (text-selection-setter
-    range :: (type-union <text-range> (one-of t nil)) gadget :: <text-gadget>)
- (=> range :: (type-union <text-range> (one-of t nil)))
-  ; Return or replace the current selection.  Note that this works
-  ; on all sorts of sheets, not just text gadgets
-  function (selected-text
-    gadget :: <abstract-sheet>) (=> string :: (false-or <string>))
-  function (selected-text-setter
-    string :: (false-or <string>) gadget :: <abstract-sheet>)
- (=> string :: (false-or <string>))
-  function (text-field-modified?
-    gadget :: <text-gadget>) (=> modified? :: <boolean>)
-  function (text-field-modified?-setter
-    modified? :: <boolean> gadget :: <text-gadget>)
- (=> modified? :: <boolean>)
-  ; These can be more efficient than using 'gadget-value'
-  function (text-field-size
-    gadget :: <text-gadget>) (=> size :: <integer>)
-  function (text-field-text
-    gadget :: <text-gadget> range :: <text-range>)
- (=> string :: (false-or <string>))
-  ; Get and set the current caret position
-  function (text-caret-position
-    gadget :: <text-gadget>) (=> index :: (false-or <integer>))
-  function (text-caret-position-setter
-    index :: (false-or <integer>) gadget :: <text-gadget>)
- (=> index :: (false-or <integer>))
-  ; Mapping indices to caret positions, and vice-versa
-  function (character-position
-    gadget :: <text-gadget> x y) (=> index :: <integer>)
-  function (position-character
-    gadget :: <text-gadget> index :: <integer>) (=> x y))
-
-
-; Default methods for these are no-ops
-(defmethod selected-text
-    ((sheet <sheet>)) (declare (dylan-results (string (false-or <string>))))
-  nil)
-
-(defmethod selected-text-setter
-    ((string (false-or <string>)) (sheet <sheet>))
- (declare (dylan-results (string (false-or <string>))))
-  string)
-
-
-(defclass <simple-text-range> (<text-range>) ((dylan-slot
-  sealed slot text-range-start :: <integer> ,
-    :required-init-keyword :start) (dylan-slot
-  sealed slot text-range-end :: <integer> ,
-    :required-init-keyword :end)) (declare (dylan-modifiers sealed)))
-
-(define-domain make sealed singleton (<simple-text-range>))
-(define-domain initialize sealed <simple-text-range>)
-
-(defmethod make
-    ((class (eql <text-range>)) &rest initargs &key) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (range <simple-text-range>)))
-  (dynamic-extent initargs)
-  (apply make <simple-text-range> initargs))
-
-(defclass <active-text-range> (<simple-text-range>) ((dylan-slot
-  sealed slot text-range-object = nil ,
-    :init-keyword :object)) (declare (dylan-modifiers sealed)))
-
-(define-domain make sealed singleton (<active-text-range>))
-(define-domain initialize sealed <active-text-range>)
-
+(defmethod do-gadget-value-setter ((gadget text-gadget) value)
+  (let ((text (if (value-printer gadget)
+                  (funcall (value-printer gadget) value)
+                  (gadget-value-printer (gadget-value-type gadget) value))))
+    (setf (gadget-text gadget) text)))
 
 ;/ Text gadget state
 
-(defclass <text-gadget-state> (<gadget-state>) ((dylan-slot
-  sealed constant slot %state-text ,
-    :required-init-keyword :text)) (declare (dylan-modifiers sealed)))
+(defclass text-gadget-state (gadget-state)
+  ((text :initarg :text :reader text-gadget-state-text)))
 
-(define-domain make sealed singleton (<text-gadget-state>))
-(define-domain initialize sealed <text-gadget-state>)
+(defmethod gadget-state ((gadget text-gadget))
+  (make-instance 'text-gadget-state :text (copy-seq (gadget-text gadget))))
 
-(defmethod gadget-state
-    ((gadget <text-gadget>)) (declare (dylan-results (state <text-gadget-state>)))
-  (make <text-gadget-state>
-       :text (gadget-text gadget)))
-
-(defmethod gadget-state-setter
-    ((state <text-gadget-state>) (gadget <text-gadget>))
- (declare (dylan-results (state <text-gadget-state>)))
-  (setf (gadget-text gadget) (%state-text state))
+(defmethod gadget-state-setter ((state text-gadget-state) (gadget text-gadget))
+  (setf (gadget-text gadget) (copy-seq (text-gadget-state-text state)))
   state)
 
+(defclass text-range () ())
+(defclass simple-text-range (text-range)
+  ((start :initarg :start :accessor text-range-start)
+   (end :initarg :end :accessor text-range-end)))
+(defclass active-text-range (simple-text-range)
+  ((object :initarg :object :initform nil :accessor text-range-object)))
 
-;/ Text gadget classes
+(defmethod make-instance ((class (eql (find-class 'text-range))) &rest initargs)
+  (apply #'make-instance 'simple-text-range initargs))
 
-; A single-line text editing field
-; The callbacks are as follows:
-;  - value-changing callback during "casual" typing
-;  - value-changed callback when the change is "committed"
-;  - activate callback when some sort of activation gesture is seen
-; The "commit" and "activation" gestures are defined by the back-end
-(defclass <text-field>
-    (<bordered-gadget-mixin>
-     <action-gadget-mixin>
-     <changing-value-gadget-mixin>
-     <value-gadget-mixin>
-     <text-gadget>
-     <basic-gadget>) ((dylan-slot
-  ; We maintain the text buffer separately from 'gadget-text' in case
-  ; the internal representation is different from the external represenation,
-  ; as is the case with Windows multi-line text editors
-  slot gadget-text-buffer :: <string> = "" ,
-    :init-keyword :text) (dylan-slot
-  constant slot gadget-value-type :: <type> = <string> ,
-    :init-keyword :value-type) (dylan-slot
-  sealed slot text-field-maximum-size :: false-or (<integer>) = nil ,
-    :init-keyword :maximum-size)) (declare (dylan-modifiers open abstract)))
+(defmethod selected-text ((sheet sheet)) nil)
+(defmethod (setf selected-text) (text (sheet sheet)) text)
 
-(defmethod initialize
-    ((gadget <text-field>)
-     &key (x-alignment :|left|) :case (text-case nil) (auto-scroll? nil))
-  (next-method)
-  (let ((xa (dylan-select x-alignment
-             :|left| => %x_alignment_left
-             :|right| => %x_alignment_right
-             :|center| , :|centre| => %x_alignment_center))))
-  (let ((c (dylan-select text-case
-            nil => %text_case_false
-            :|lower| => %text_case_lower
-            :|upper| => %text_case_upper))))
-  (let ((scroll (cond (auto-scroll? %auto_scroll) (t 0)))))
-  (setf (gadget-flags gadget)
-    (logior (logand (gadget-flags gadget) (lognot %x_alignment_mask))
-              (+ (+ xa c) scroll))))
+(defclass text-field (text-gadget portable-gadget)
+  ((text :initform "" :reader gadget-text)
+   (committed-text :initform "")
+   (caret :initform 0)
+   (anchor :initform 0)
+   (first-visible :initform 0)
+   (text-edges :initform nil)
+   (maximum-size :initarg :maximum-size :initform nil :reader text-field-maximum-size))
+  (:default-initargs :width 180))
 
-(defconstant $text-field-cases (vector nil :|lower| :|upper|) (declare (dylan-type $text-field-cases <simple-object-vector>)))
+(defclass password-field (text-field) ())
 
-(defmethod text-field-case
-    ((gadget <text-field>)) (declare (dylan-modifiers sealed inline)) (declare (dylan-results text-case))
-  (let ((index (ash (logand (gadget-flags gadget) %text_case_mask)
-                  -% text_case_shift))))
-  (aref $text-field-cases index))
+(defgeneric displayed-field-text (field))
+(defmethod displayed-field-text ((field text-field))
+  (gadget-text field))
+(defmethod displayed-field-text ((field password-field))
+  (make-string (text-field-size field) :initial-element #\*))
 
-(defmethod text-field-auto-scroll?
-    ((gadget <text-field>)) (declare (dylan-modifiers sealed inline)) (declare (dylan-results (auto-scroll? <boolean>)))
-  (equal (logand (gadget-flags gadget) %auto_scroll) %auto_scroll))
+(defmethod initialize-instance :after ((field text-field) &key (text "") (value nil value-p))
+  (if value-p
+      (do-gadget-value-setter field value)
+      (setf (gadget-text field) text)))
 
-(defmethod viewport-fencepost? ((sheet <text-field>)) (declare (dylan-results (true? <boolean>)))
-  t)
+(defun bounded-field-text (field text)
+  (check-type text string)
+  (let ((limit (text-field-maximum-size field)))
+    (when limit (check-type limit (integer 0 *)))
+    (subseq text 0 (min (or limit (length text)) (length text)))))
 
-
-; Back-ends where 'gadget-text' and 'gadget-text-buffer' use different
-; representations should specialize 'gadget-text' and 'gadget-text-setter'
-(defmethod gadget-text
-    ((gadget <text-gadget>)) (declare (dylan-results (text <string>)))
-  (gadget-text-buffer gadget))
-
-(defmethod gadget-text-setter
-    ((text <string>) (gadget <text-gadget>) &key (do-callback? nil))
- (declare (dylan-results (text <string>)))
-  (setf (gadget-text-buffer gadget) text)
-  (when do-callback?
-    (execute-value-changed-callback gadget (gadget-client gadget) (gadget-id gadget)))
-  (note-gadget-text-changed gadget)
-  (note-gadget-value-changed gadget)
+(defmethod (setf gadget-text) (text (field text-field))
+  (with-slots ((buffer text) committed-text caret anchor first-visible) field
+    (setf buffer (bounded-field-text field text)
+          committed-text (copy-seq buffer)
+          caret (length buffer) anchor caret first-visible 0))
+  (repaint field)
   text)
 
-(defmethod note-gadget-text-changed
-    ((gadget <text-gadget>)) (declare (dylan-results))
-  nil)
+(defmethod gadget-value ((field text-field))
+  (if (text-parser field)
+      (funcall (text-parser field) (gadget-text field))
+      (gadget-text-parser (gadget-value-type field) (gadget-text field))))
+(defmethod (setf gadget-value) (value (field text-field))
+  (do-gadget-value-setter field value))
+(defmethod gadget-text-buffer ((field text-field)) (gadget-text field))
+(defmethod (setf gadget-text-buffer) (text (field text-field)) (setf (gadget-text field) text))
+(defmethod text-field-modified-p ((field text-field))
+  (with-slots (text committed-text) field (not (string= text committed-text))))
+(defmethod (setf text-field-modified-p) (modified (field text-field))
+  (with-slots (text committed-text) field
+    (setf committed-text (if modified (make-string (length text) :initial-element #\Null)
+                             (copy-seq text))))
+  modified)
+(defmethod text-field-size ((field text-field)) (length (gadget-text field)))
 
+(defun text-selection-bounds (field)
+  (with-slots (caret anchor) field
+    (values (min caret anchor) (max caret anchor))))
 
-(defmethod gadget-value
-    ((gadget <text-gadget>)) (declare (dylan-results value))
-  (gadget-text-parser (gadget-value-type gadget) (gadget-text gadget)))
+(defmethod selected-text ((field text-field))
+  (multiple-value-bind (start end) (text-selection-bounds field)
+    (subseq (gadget-text field) start end)))
 
-(defmethod do-gadget-value-setter
-    ((gadget <text-gadget>) value) (declare (dylan-results))
-  (let ((text (gadget-value-printer (gadget-value-type gadget) value))))
-  (unless (equal text (gadget-text gadget))
-    (setf (gadget-text gadget) text)))
-
-
-;/ 'accept' and 'present', ha ha ha
-
-(defmethod gadget-text-parser
-    ((type (subclass <string>)) (text <string>)) (declare (dylan-results (value <string>)))
+(defmethod (setf selected-text) (text (field text-field))
+  (multiple-value-bind (start end) (text-selection-bounds field)
+    (replace-field-text field start end (or text "")))
   text)
 
-(defmethod gadget-value-printer
-    ((type (subclass <string>)) (value <string>)) (declare (dylan-results (text <string>)))
-  value)
+(defmethod text-selection ((field text-field))
+  (multiple-value-bind (start end) (text-selection-bounds field)
+    (unless (= start end)
+      (make-instance 'simple-text-range :start start :end end))))
 
+(defmethod (setf text-selection) (range (field text-field))
+  (with-slots (caret anchor) field
+    (cond ((null range) (setf anchor caret))
+          ((eq range t) (setf anchor 0 caret (length (gadget-text field))))
+          (t
+           (check-type range simple-text-range)
+           (let* ((start (max 0 (min (length (gadget-text field)) (text-range-start range))))
+                  (end (max 0 (min (length (gadget-text field)) (text-range-end range)))))
+             (setf anchor start caret end))))
+    (repaint field))
+  range)
 
-(defmethod gadget-text-parser
-    ((type (subclass <symbol>)) (text <string>)) (declare (dylan-results (value <symbol>)))
-  (as <symbol> text))
+(defmethod text-field-text ((field text-field) (range simple-text-range))
+  (let* ((text (gadget-text field))
+         (start (max 0 (min (length text) (text-range-start range))))
+         (end (max start (min (length text) (text-range-end range)))))
+    (subseq text start end)))
 
-(defmethod gadget-value-printer
-    ((type (subclass <symbol>)) (value <symbol>)) (declare (dylan-results (text <string>)))
-  (as <string> value))
+(defmethod text-caret-position ((field text-field)) (slot-value field 'caret))
+(defmethod (setf text-caret-position) (position (field text-field))
+  (let ((position (max 0 (min (length (gadget-text field)) (or position 0)))))
+    (setf (slot-value field 'caret) position (slot-value field 'anchor) position)
+    (repaint field)
+    position))
 
+(defmethod character-position ((field text-field) x y)
+  (declare (ignore y))
+  (field-pointer-index field x))
+(defmethod position-character ((field text-field) index)
+  (let ((start (slot-value field 'first-visible)))
+    (values (+ 6 (field-text-width nil (displayed-field-text field) start index)) 0)))
 
-(defmethod gadget-text-parser
-    ((type (subclass <integer>)) (text <string>)) (declare (dylan-results (value (false-or <integer>))))
-  (block
-    (multiple-value-bind (value next) (string-to-integer text))
-    (and (equal next (size text)) value)
-  (dylan-exception <error>
-    nil)))
+(defun replace-field-text (field start end insertion)
+  (with-slots (text caret anchor) field
+    (let* ((limit (text-field-maximum-size field))
+           (count (if limit (min (length insertion) (max 0 (- limit (- (length text) (- end start)))))
+                      (length insertion)))
+           (new (concatenate 'string (subseq text 0 start) (subseq insertion 0 count) (subseq text end)))
+           (changed (not (string= new text))))
+      (setf text new caret (+ start count) anchor caret)
+      (repaint field)
+      (when changed (notify-gadget-value-changing field)))))
 
-(defmethod gadget-value-printer
-    ((type (subclass <integer>)) (value (false-or <integer>))) (declare (dylan-results (text <string>)))
-  (cond (value
-    (integer-to-string value))
-  (t
-    "")))
+(defun commit-field (field)
+  (with-slots (text committed-text) field
+    (unless (string= text committed-text)
+      (setf committed-text (copy-seq text))
+      (notify-gadget-value-changed field))))
 
+(defmethod handle-event ((field text-field) (event input-focus-out-event))
+  (commit-field field)
+  (call-next-method))
 
-#|
-define method gadget-text-parser
-    (type :: subclass(<float>), text :: <string>) => (value :: false-or(<float>))
-  block ()
-    let (value, next) = string-to-float(text);
-    next = size(text) & value
-  exception (<error>)
-    #f
-  end
-end method gadget-text-parser;
+(defun field-text-width (medium text start end)
+  (if medium (text-size medium text :start start :end end) (* 8 (- end start))))
 
-define method gadget-value-printer
-    (type :: subclass(<float>), value :: false-or(<float>)) => (text :: <string>)
-  if (value)
-    float-to-string(value)
-  else
-    ""
-  end
-end method gadget-value-printer;
-|#
+(defun field-pointer-index (field x)
+  ;; Canvas media are available only inside painting. Cache the character
+  ;; edges used for hit testing; use a fixed-width fallback before first paint.
+  (let* ((text (displayed-field-text field))
+         (start (slot-value field 'first-visible))
+         (edges (slot-value field 'text-edges)))
+    (if (and edges (string= text (first edges)) (= start (second edges)))
+        (+ start (position-if (lambda (edge) (< x edge)) (third edges)))
+        (min (length text) (+ start (max 0 (round (- x 6) 8)))))))
 
+(defmethod handle-event ((field text-field) (event button-press-event))
+  (when (and (gadget-enabled-p field) (gadget-left-click-p event) (gadget-hit-p field event))
+    (focus-gadget field)
+    (with-slots (caret anchor) field
+      (setf caret (field-pointer-index field (event-x event)))
+      (unless (logtest +shift-key+ (event-modifier-state event)) (setf anchor caret)))
+    (when (sheet-frame field) (capture-pointer field))
+    (repaint field)
+    t))
 
-/// Password fields
+(defmethod handle-event ((field text-field) (event pointer-drag-event))
+  (when (and (sheet-frame field) (eq field (pointer-capture (sheet-frame field))))
+    (setf (slot-value field 'caret) (field-pointer-index field (event-x event)))
+    (repaint field)
+    t))
 
-(defclass <password-field> (<text-field>) () (declare (dylan-modifiers open abstract)))
+(defmethod handle-event ((field text-field) (event button-release-event))
+  (when (and (sheet-frame field) (eq field (pointer-capture (sheet-frame field))) (gadget-left-click-p event))
+    (release-pointer field)
+    t))
 
+(defun field-input-text (text)
+  (remove-if (lambda (ch) (or (< (char-code ch) 32) (= (char-code ch) 127))) text))
 
-;/ Multi-line text editors
+(defmethod handle-event ((field text-field) (event key-press-event))
+  (when (gadget-enabled-p field)
+    (with-slots (text caret anchor committed-text) field
+      (let* ((key (event-key-name event)) (state (event-modifier-state event))
+             (extend (logtest +shift-key+ state)) (control (logtest +control-key+ state)))
+        (multiple-value-bind (start end) (text-selection-bounds field)
+          (cond
+            ((member key '(:tab :iso-left-tab)) nil)
+            ((and control (member key '(:a :c :x :v)))
+             (case key
+               (:a (setf caret (length text) anchor 0) (repaint field))
+               ((:c :x) (unless (or (= start end) (typep field 'password-field))
+                          (with-clipboard (clipboard field)
+                            (when clipboard
+                              (add-clipboard-data-as 'string clipboard (selected-text field))
+                              (when (eq key :x) (replace-field-text field start end ""))))))
+               (:v (with-clipboard (clipboard field)
+                     (when (and clipboard (clipboard-data-available-p 'string clipboard))
+                       (let ((input (field-input-text (get-clipboard-data-as 'string clipboard))))
+                         (when (plusp (length input)) (replace-field-text field start end input)))))))
+             t)
+            ((logtest (logior +control-key+ +alt-key+ +super-key+) state) nil)
+            ((member key '(:return :kp-enter)) (commit-field field) (activate-gadget field) t)
+            ((eq key :escape) (setf (gadget-text field) committed-text) t)
+            ((member key '(:left :right :home :end))
+             (setf caret (case key (:left (if (or extend (= start end)) (max 0 (1- caret)) start))
+                                  (:right (if (or extend (= start end)) (min (length text) (1+ caret)) end))
+                                  (:home 0) (:end (length text))))
+             (unless extend (setf anchor caret))
+             (repaint field) t)
+            ((member key '(:backspace :back-space :delete))
+             (when (= start end)
+               (if (eq key :delete) (setf end (min (length text) (1+ end)))
+                   (setf start (max 0 (1- start)))))
+             (replace-field-text field start end "") t)
+            (t (let* ((character (event-character event))
+                      (input (field-input-text (or (event-text event) (and character (string character)) ""))))
+                 (when (plusp (length input)) (replace-field-text field start end input) t)))))))))
 
-(define-protocol <<text-editor-protocol>> <<text-field-protocol>>
-  getter (text-field-word-wrap?
-    gadget :: <text-gadget>) (=> word-wrap? :: <boolean>)
-  ; Hacking lines
-  function (current-line
-    gadget :: <text-gadget>) (=> line :: (false-or <integer>))
-  function (line-length
-    gadget :: <text-gadget> line :: <integer>) (=> length :: (false-or <integer>))
-  function (get-line
-    gadget :: <text-gadget> line :: <integer>) (=> line :: (false-or <string>))
-  ; Mapping indices to lines, and vice-versa
-  function (index-line
-    gadget :: <text-gadget> index :: <integer>) (=> line :: (false-or <integer>))
-  function (line-index
-    gadget :: <text-gadget> line :: <integer>) (=> index :: (false-or <integer>))
-  ; Protection
-  function (text-range-protected?
-    gadget :: <text-gadget> range :: <text-range>) (=> protected? :: <boolean>)
-  function (text-range-protected?-setter
-    protected? :: <boolean> gadget :: <text-gadget> range :: <text-range>)
- (=> protected? :: <boolean>)
-  ; Searching
-  function (find-text gadget :: <text-gadget> string :: <string>)
- (=> index :: (false-or <integer>)))
-
-; A multi-line text editing field
-(defclass <text-editor>
-    (<scrolling-gadget-mixin> <text-field>) ((dylan-slot
-  sealed constant slot gadget-lines :: false-or (<integer>) = nil ,        ; i.e., bottomless
-    :init-keyword :lines) (dylan-slot
-  sealed constant slot gadget-columns :: false-or (<integer>) = nil ,
-    :init-keyword :columns) (dylan-slot
-  sealed slot text-field-word-wrap? :: <boolean> = t ,
-    :init-keyword :word-wrap?)) (declare (dylan-modifiers open abstract)))
-
-
-;/ "Rich" text editors
-
-(define-protocol <<rich-text-editor-protocol>> <<text-editor-protocol>>
-  getter (character-format
-    gadget :: <text-gadget>) (=> sd :: (false-or <style-descriptor>))
-  ; Set the default character format, or set the format for the indicated range
-  setter (character-format-setter
-    sd :: (false-or <style-descriptor>) gadget :: <text-gadget>
-     &key range :: (false-or <text-range>))
- (=> sd :: (false-or <style-descriptor>))
-  getter (paragraph-format
-    gadget :: <text-gadget> &key range) (=> paragraph-format)
-  setter (paragraph-format-setter
-    paragraph-format gadget :: <text-gadget> &key range) (=> paragraph-format))
-
-(defclass <rich-text-editor> (<text-editor>) ((dylan-slot
-  sealed slot %paragraph-format = nil ,
-    :init-keyword :paragraph-format) (dylan-slot
-  sealed slot %word-break-policy = nil ,
-    :init-keyword :word-break-policy) (dylan-slot
-  sealed slot %line-break-policy = nil ,
-    :init-keyword :line-break-policy)) (declare (dylan-modifiers open abstract)))
-
-(defmethod paragraph-format
-    ((gadget <rich-text-editor>) &key range) (declare (dylan-results paragraph-format))
-  (%paragraph-format ;---*** What to do about the range?
-  gadget))
-
-(defmethod paragraph-format-setter
-    (paragraph-format (gadget <rich-text-editor>) &key range) (declare (dylan-results paragraph-format))
-  (setf (%paragraph-format ;---*** What to do about the range?
-  gadget) paragraph-format))
-
-
-;/ Text changed events
-
-(defclass <text-changing-gadget-event> (<gadget-event>) ((dylan-slot
-  sealed constant slot event-text :: <string> ,
-    :required-init-keyword :text)) (declare (dylan-modifiers sealed)))
-
-(define-domain make sealed singleton (<text-changing-gadget-event>))
-(define-domain initialize sealed <text-changing-gadget-event>)
-
-(defmethod handle-event
-    ((gadget <text-gadget>) (event <text-changing-gadget-event>)) (declare (dylan-results))
-  (setf (gadget-text-buffer gadget) (event-text event))
-  (execute-value-changing-callback gadget (gadget-client gadget) (gadget-id gadget)))
-
-(defun distribute-text-changing-callback
-    ((gadget <text-gadget>) (text <string>)) (declare (dylan-results))
-  (distribute-event (port gadget)
-                   (make <text-changing-gadget-event>
-                        :gadget gadget
-                        :text text)))
-
-
-(defclass <text-changed-gadget-event> (<text-changing-gadget-event>) () (declare (dylan-modifiers sealed)))
-
-(define-domain make sealed singleton (<text-changed-gadget-event>))
-(define-domain initialize sealed <text-changed-gadget-event>)
-
-(defmethod handle-event
-    ((gadget <text-gadget>) (event <text-changed-gadget-event>)) (declare (dylan-results))
-  (setf (gadget-text-buffer gadget) (event-text event))
-  (execute-value-changed-callback gadget (gadget-client gadget) (gadget-id gadget)))
-
-(defun distribute-text-changed-callback
-    ((gadget <text-gadget>) (text <string>)) (declare (dylan-results))
-  (distribute-event (port gadget)
-                   (make <text-changed-gadget-event>
-                        :gadget gadget
-                        :text text)))
+(defmethod paint-sheet ((field text-field) (medium medium) region)
+  (declare (ignore region))
+  (multiple-value-bind (width height) (paint-gadget-face field medium #xffffff)
+    (when (and (> width 12) (> height 4))
+      (with-slots (caret first-visible) field
+        (let ((text (displayed-field-text field))
+              (baseline (+ (floor height 2) 4))
+              (available (- width 12)))
+          (setf first-visible (min first-visible caret))
+          (loop while (and (< first-visible caret)
+                           (> (field-text-width medium text first-visible caret) available))
+                do (incf first-visible))
+          (flet ((x-of (index) (+ 6 (field-text-width medium text first-visible index))))
+            (let* ((end (loop for i from first-visible below (length text)
+                              when (> (x-of (1+ i)) width) return (1+ i)
+                              finally (return (length text))))
+                   (edges (loop for i from first-visible below end
+                                collect (/ (+ (x-of i) (x-of (1+ i))) 2))))
+              (setf (slot-value field 'text-edges)
+                                  (list (copy-seq text) first-visible (append edges (list most-positive-fixnum))))
+              (multiple-value-bind (start stop) (text-selection-bounds field)
+                (when (and (gadget-focused-p field) (/= start stop) (> stop first-visible))
+                  (draw-rectangle medium (min (- width 5) (x-of (max start first-visible))) 3
+                                  (min (- width 5) (x-of stop)) (- height 3)
+                                  :filled t :color #xbbd6fc)))
+              (with-drawing-options (medium :clipping-region (make-bounding-box 5 2 (- width 4) (- height 2)))
+                (draw-text medium (subseq text first-visible end) 6 baseline :color (gadget-ink field))
+                (when (gadget-focused-p field)
+                  (draw-line medium (x-of caret) 4 (x-of caret) (- height 4) :color #x18212e))))))))))

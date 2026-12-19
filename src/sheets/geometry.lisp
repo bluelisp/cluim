@@ -7,126 +7,166 @@
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
 ;/ User-level geometry, interacts correctly with layout (later)
 
-(define-protocol <<sheet-geometry-protocol>> <<sheet-protocol>>
+(in-package #:cluim)
+
+(export '(sheet-position set-sheet-position sheet-size set-sheet-size
+          sheet-edges set-sheet-edges sheet-transform relayout-children relayout-parent
+          sheet-laid-out-to-size-p validate-sheet-size))
+
   ; Simple geometry changes
-  function (sheet-position
-    sheet :: <abstract-sheet>) (=> x :: <integer> y :: <integer>)
-  function (set-sheet-position
-    sheet :: <abstract-sheet> x :: <integer> y :: <integer>) (=>)
-  function (sheet-size
-    sheet :: <abstract-sheet>) (=> width :: <integer> height :: <integer>)
-  function (set-sheet-size
-    sheet :: <abstract-sheet> width :: <integer> height :: <integer>) (=>)
-  function (sheet-edges
-    sheet :: <abstract-sheet>)
- (=> left :: <integer> top :: <integer> right :: <integer> bottom :: <integer>)
-  function (set-sheet-edges
-    sheet :: <abstract-sheet>
-     left :: <integer> top :: <integer> right :: <integer> bottom :: <integer>) (=>)
+(defgeneric sheet-position (sheet))
+(defgeneric set-sheet-position (sheet x y))
+(defgeneric sheet-size (sheet))
+(defgeneric set-sheet-size (sheet width height))
+(defgeneric sheet-edges (sheet))
+(defgeneric set-sheet-edges (sheet left top right bottom))
   ; Geometry propagation
-  function (relayout-children
-    sheet :: <abstract-sheet>) (=>)
-  function (relayout-parent
-    sheet :: <abstract-sheet> &key width height) (=> did-layout? :: <boolean>))
+(defgeneric relayout-children (sheet))
+(defgeneric relayout-parent (sheet &key width height))
+
+(defgeneric sheet-bounds (sheet))
+(defgeneric compose-space (sheet))
+(defgeneric allocate-space (sheet x y width height))
+(defgeneric sheet-laid-out-to-size-p (sheet width height))
+(defgeneric validate-sheet-size (sheet width height))
+
+;; Store the local transform, not an absolute position that goes stale
+;; when an ancestor moves. Window coordinates include the root transform.
+(defun sheet-to-window (sheet local-x local-y)
+  (multiple-value-bind (x y) (transform-position (sheet-transform sheet) local-x local-y)
+    (let ((parent (sheet-parent sheet)))
+      (if parent (sheet-to-window parent x y) (values x y)))))
+
+(defun window-to-sheet (sheet window-x window-y)
+  (let ((parent (sheet-parent sheet)))
+    (multiple-value-bind (x y)
+        (if parent (window-to-sheet parent window-x window-y) (values window-x window-y))
+      (untransform-position (sheet-transform sheet) x y))))
+
+(defmethod sheet-bounds ((sheet sheet))
+  (multiple-value-bind (x y) (sheet-to-window sheet 0 0)
+    (multiple-value-bind (width height) (sheet-size sheet)
+      (values x y width height))))
+
+(defmethod compose-space ((sheet sheet))
+  (values (preferred-width sheet) (preferred-height sheet)))
+
+(defun move-sheet-origin (sheet x y)
+  (multiple-value-bind (old-x old-y) (sheet-position sheet)
+    (unless (and (= old-x x) (= old-y y))
+      (setf (sheet-transform sheet)
+            (compose-transforms (make-translation-transform (- x old-x) (- y old-y))
+                                (sheet-transform sheet))))))
+
+(defun resize-sheet-region (sheet width height)
+  (multiple-value-bind (left top) (box-edges sheet)
+    (setf (sheet-region sheet)
+          (set-box-edges (sheet-region sheet) left top (+ left width) (+ top height)))))
+
+(defmethod allocate-space ((sheet sheet) x y width height)
+  (validate-sheet-size sheet width height)
+  ;; The portable layout interface supplies absolute window coordinates.
+  (let ((parent (sheet-parent sheet)))
+    (multiple-value-bind (left top)
+        (if parent (window-to-sheet parent x y) (values x y))
+      (move-sheet-origin sheet left top)))
+  (multiple-value-bind (old-width old-height) (sheet-size sheet)
+    (unless (and (= width old-width) (= height old-height))
+      (resize-sheet-region sheet width height)))
+  (setf (sheet-layed-out-p sheet) t)
+  sheet)
 
 
 ; Returns the position of the sheet in the parent's coordinate space
 (defmethod sheet-position
-    ((sheet <basic-sheet>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (x <integer>) (y <integer>)))
-  (let ((transform (sheet-transform sheet))))
-  (transform-position transform 0 0))
+    ((sheet sheet))
+  (transform-position (sheet-transform sheet) 0 0))
 
 (defmethod set-sheet-position
-    ((sheet <basic-sheet>) (x <integer>) (y <integer>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (multiple-value-bind (width height) (sheet-size sheet))
-  (set-sheet-edges sheet x y (+ x width) (+ y height)))
+    ((sheet sheet) x y)
+  (multiple-value-bind (width height) (sheet-size sheet)
+    (set-sheet-edges sheet x y (+ x width) (+ y height))))
 
 (defmethod sheet-size
-    ((sheet <basic-sheet>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (width <integer>) (height <integer>)))
+    ((sheet sheet))
   (box-size (sheet-region sheet)))
 
 (defmethod set-sheet-size
-    ((sheet <basic-sheet>) (width <integer>) (height <integer>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (multiple-value-bind (x y) (sheet-position sheet))
-  (set-sheet-edges sheet x y (+ x width) (+ y height)))
+    ((sheet sheet) width height)
+  (multiple-value-bind (x y) (sheet-position sheet)
+    (set-sheet-edges sheet x y (+ x width) (+ y height))))
 
 ; Returns the edges of the sheet in the parent's coordinate space
 ; Note that this is different from calling 'box-edges' on a sheet!
 (defmethod sheet-edges
-    ((sheet <basic-sheet>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (left <integer>) (top <integer>) (right <integer>) (bottom <integer>)))
-  (let ((transform (sheet-transform sheet))))
-  (multiple-value-bind (left top right bottom) (box-edges sheet))
-  (transform-box transform left top right bottom))
+    ((sheet sheet))
+  (let ((transform (sheet-transform sheet)))
+    (multiple-value-bind (left top right bottom) (box-edges sheet)
+      (transform-box transform left top right bottom))))
 
+(declaim (ftype function update-all-mirror-positions))
 (defmethod set-sheet-edges
-    ((sheet <basic-sheet>)
-     (left <integer>) (top <integer>) (right <integer>) (bottom <integer>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (multiple-value-bind (old-x old-y) (sheet-position sheet))
-  (let ((new-transform nil)))
-  (when (or (not (equal left old-x)) (not (equal top old-y)))
-    (setf ; We would like to use volatile transformations here, but it's
+    ((sheet sheet) left top right bottom)
+  (multiple-value-bind (old-x old-y) (sheet-position sheet)
+    ; We would like to use volatile transformations here, but it's
     ; not really safe, since the current implementation of transformations
     ; is likely to cause them to be shared
-    new-transform
-      (compose-translation-with-transform
-           (sheet-transform sheet) (- left old-x) (- top old-y))))
-  (let ((width (- right left))) (declare (dylan-type width <integer>)))
-  (let ((height (- bottom top))) (declare (dylan-type height <integer>)))
-  (let ((new-region nil)))
-  (unless (sheet-layed-out-to-size? sheet width height)
-    (validate-sheet-size sheet width height)
-    (multiple-value-bind (old-left old-top) (box-position sheet))
-    (setf ; It should be safe to modify the sheet's region, since
-    ; each sheet gets a fresh region when it is created
-    new-region                                ; might cons a new region...
-      (set-box-edges (sheet-region sheet)
-                       old-left old-top (+ old-left width) (+ old-top height))))
-  (dylan-case
-    new-transform =>
-      (setf (sheet-transform sheet) new-transform)
-    ;---*** Should we do this?  It's intended to move mirrors for
-    ;---*** sheets that have been "regrafted" even if their sheet
-    ;---*** position has not changed
-    ; sheet-direct-mirror(sheet) =>
-    ;   update-mirror-transform(port(sheet), sheet, sheet-direct-mirror(sheet));
-    otherwise =>
-      nil)
-  (when new-region
-    (setf (sheet-region sheet) new-region)
-    (funcall ; We need to relayout the kids only if the region changed.
-    ; (Note that full-strength layout will take care of moving mirrors.)
-    relayout-children sheet))
-  ;--- A new transform could cause any of the mirrors to be incorrectly
-  ;--- positioned, so currently we update them all. There must be a more
-  ;--- efficient algorithm...
-  (when new-transform
-    (update-all-mirror-positions sheet)))
+    (let* ((new-transform (or (/= left old-x) (/= top old-y)))
+           (width (- right left))
+           (height (- bottom top))
+           ; It should be safe to modify the sheet's region, since
+           ; each sheet gets a fresh region when it is created
+           (new-region (not (sheet-laid-out-to-size-p sheet width height)))) ; might cons a new region...
+      (when new-region
+        (validate-sheet-size sheet width height))
+      (when new-transform
+        (move-sheet-origin sheet left top))
+        ;---*** Should we do this?  It's intended to move mirrors for
+        ;---*** sheets that have been "regrafted" even if their sheet
+        ;---*** position has not changed
+        ; sheet-direct-mirror(sheet) =>
+        ;   update-mirror-transform(port(sheet), sheet, sheet-direct-mirror(sheet));
+      (when new-region
+        (resize-sheet-region sheet width height)
+        (setf (sheet-layed-out-p sheet) t)
+        ; We need to relayout the kids only if the region changed.
+        ; (Note that full-strength layout will take care of moving mirrors.)
+        (relayout-children sheet))
+      (when new-transform
+        ;--- A new transform could cause any of the mirrors to be incorrectly
+        ;--- positioned, so currently we update them all. There must be a more
+        ;--- efficient algorithm...
+        (update-all-mirror-positions sheet))
+      (when (or new-transform new-region)
+        (repaint sheet))))
+  (values))
 
 
-(defgeneric sheet-layed-out-to-size?
-    ((sheet <abstract-sheet>) (width <integer>) (height <integer>)) (declare (dylan-modifiers open)))
- (=> layed-out? :: <boolean>)
-
-(defmethod sheet-layed-out-to-size?
-    ((sheet <basic-sheet>) (width <integer>) (height <integer>))
- (declare (dylan-results (layed-out? <boolean>)))
-  (multiple-value-bind (old-width old-height) (box-size sheet))
-  (and (equal ; We don't need to check 'sheet-layed-out?' here because this
-  ; only get called for non-composite sheets
-  width old-width) (equal height old-height)))
+(defmethod sheet-laid-out-to-size-p
+    ((sheet sheet) width height)
+  (multiple-value-bind (old-width old-height) (sheet-size sheet)
+    ; We don't need to check 'sheet-layed-out?' here because this
+    ; only get called for non-composite sheets
+    (and (= width old-width) (= height old-height))))
 
 
 ; On raw sheets, this doesn't need to do anything
 (defmethod relayout-children
-    ((pane <sheet>)) (declare (dylan-results))
-  nil)
+    ((pane sheet))
+  (values))
 
+(defmethod relayout-parent ((sheet sheet) &key width height)
+  (let ((parent (sheet-parent sheet)))
+    (when parent
+      (multiple-value-bind (old-width old-height) (sheet-size parent)
+        (if (or width height)
+            (set-sheet-size parent (or width old-width) (or height old-height))
+            (relayout-children parent)))
+      t)))
 
-(defgeneric validate-sheet-size
-    ((sheet <abstract-sheet>) (width <integer>) (height <integer>)) (declare (dylan-modifiers open))) (=>)
 
 (defmethod validate-sheet-size
-    ((sheet <sheet>) (width <integer>) (height <integer>)) (declare (dylan-results))
-  (ignore width height)
-  nil)
+    ((sheet sheet) width height)
+  (check-type width (integer 0 *))
+  (check-type height (integer 0 *))
+  (values))

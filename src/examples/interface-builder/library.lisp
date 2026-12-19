@@ -5,11 +5,7 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-library interface-builder
-  use common-dylan
-  use duim
-  use io
-  use system
 
-  export interface-builder)
-
+(defpackage #:cluim.interface-builder
+  (:use #:cl #:cluim)
+  (:export #:interface-builder #:start-interface-builder))

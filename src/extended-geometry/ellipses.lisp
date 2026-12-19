@@ -7,253 +7,192 @@
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
 ;/ Ellipses and elliptical arcs
 
-(define-protocol <<ellipse-protocol>> <<region-protocol>>
-  function (ellipse-center-point
-    ellipse) (=> point :: <point>)
-  function (ellipse-center-position
-    ellipse) (=> x :: <real> y :: <real>)
-  function (ellipse-radii
-    ellipse)
- (=> radius-1-dx :: <real> radius-1-dy :: <real>
-     radius-2-dx :: <real> radius-2-dy :: <real>)
-  function (ellipse-start-angle
-    ellipse) (=> angle :: (false-or <real>))
-  function (ellipse-end-angle
-    ellipse) (=> angle :: (false-or <real>)))
+(in-package #:cluim)
+
+(defgeneric ellipse-center-point (ellipse))
+(defgeneric ellipse-center-position (ellipse))
+(defgeneric ellipse-radii (ellipse))
+(defgeneric ellipse-start-angle (ellipse))
+(defgeneric ellipse-end-angle (ellipse))
 
 
-(defclass <ellipse-mixin> (<object>) ((dylan-slot
-  sealed constant slot %center-x :: <real> ,
-    :required-init-keyword :center-x) (dylan-slot
-  sealed constant slot %center-y :: <real> ,
-    :required-init-keyword :center-y) (dylan-slot
-  sealed slot %center-point :: false-or (<standard-point>) = nil ,
-    :init-keyword :center-point) (dylan-slot
-  sealed constant slot %radius-1-dx :: <real> ,
-    :required-init-keyword :radius-1-dx) (dylan-slot
-  sealed constant slot %radius-1-dy :: <real> ,
-    :required-init-keyword :radius-1-dy) (dylan-slot
-  sealed constant slot %radius-2-dx :: <real> ,
-    :required-init-keyword :radius-2-dx) (dylan-slot
-  sealed constant slot %radius-2-dy :: <real> ,
-    :required-init-keyword :radius-2-dy) (dylan-slot
-  sealed constant slot ellipse-start-angle :: false-or (<single-float>) = nil ,
-    :init-keyword :start-angle) (dylan-slot
-  sealed constant slot ellipse-end-angle :: false-or (<single-float>) = nil ,
-    :init-keyword :end-angle)) (declare (dylan-modifiers abstract)))
+(defclass conic ()
+  ((center-x :initarg :center-x :reader %center-x)
+   (center-y :initarg :center-y :reader %center-y)
+   (center :initarg :center :reader ellipse-center-point)
+   (radii :initarg :radii :reader %radii)
+   (start :initarg :start :reader ellipse-start-angle)
+   (end :initarg :end :reader ellipse-end-angle)))
 
-(defmethod ellipse-center-position
-    ((ellipse <ellipse-mixin>)) (declare (dylan-results (x <real>) (y <real>)))
-  (values (%center-x ellipse) (%center-y ellipse)))
+(defmethod ellipse-center-position ((r conic))
+  (values (%center-x r) (%center-y r)))
 
-(defmethod ellipse-center-point
-    ((ellipse <ellipse-mixin>)) (declare (dylan-results (point <standard-point>)))
-  (or (%center-point ellipse)
-  (setf (%center-point ellipse) (make-point (%center-x ellipse) (%center-y ellipse)))))
+(defmethod ellipse-center-point (ellipse)
+  (multiple-value-call #'make-point (ellipse-center-position ellipse)))
 
-(defmethod ellipse-radii
-    ((ellipse <ellipse-mixin>))
- (declare (dylan-results (radius-1-dx <real>) (radius-1-dy <real>)
-     (radius-2-dx <real>) (radius-2-dy <real>)))
-  (values (%radius-1-dx ellipse) (%radius-1-dy ellipse)
-         (%radius-2-dx ellipse) (%radius-2-dy ellipse)))
+(defmethod ellipse-radii ((r conic)) (values-list (%radii r)))
+
+(defun make-conic (class center a b c d start end)
+  (check-type center point)
+  (check-type a real)
+  (check-type b real)
+  (check-type c real)
+  (check-type d real)
+  (check-type start (or null real))
+  (check-type end (or null real))
+  (multiple-value-bind (cx cy) (point-position center)
+    (make-instance class :center center :center-x cx :center-y cy
+                         :radii (list a b c d)
+                         :start (or start (and end 0d0)) :end (or end (and start (* 2 pi))))))
+
+(defmethod region-empty-p ((r elliptical-arc))
+  (multiple-value-bind (a b c d) (ellipse-radii r) (= (* a d) (* b c))))
+
+(defmethod region-empty-p ((r ellipse))
+  (multiple-value-bind (a b c d) (ellipse-radii r) (= (* a d) (* b c))))
+
+(declaim (ftype function make-ellipse make-elliptical-arc))
+
+;; The radii are a basis. Transforming it already carries the angular
+;; coordinates along, so transforming the angles again would rotate twice.
+(defun transform-conic (tr r start-angle end-angle)
+  (multiple-value-bind (a b c d) (ellipse-radii r)
+    (multiple-value-call (if (typep r 'ellipse) #'make-ellipse #'make-elliptical-arc)
+      (multiple-value-call #'transform-position tr (ellipse-center-position r))
+      (transform-distance tr a b) (transform-distance tr c d)
+      :start-angle start-angle :end-angle end-angle)))
+
+(defun arc-sweep (r)
+  (let ((span (mod (- (or (ellipse-end-angle r) 0) (or (ellipse-start-angle r) 0)) (* 2 pi))))
+    (if (zerop span) (* 2 pi) span)))
+
+(defun arc-includes-p (r angle)
+  (or (null (ellipse-start-angle r))
+      (<= (mod (- angle (ellipse-start-angle r)) (* 2 pi)) (arc-sweep r))))
+
+(defun conic-position (r angle)
+  (multiple-value-bind (x y) (ellipse-center-position r)
+    (multiple-value-bind (a b c d) (ellipse-radii r)
+      ;; Exact quarter turns must not move an integral edge by one pixel
+      ;; when a tiny trigonometric residual is rounded outwards.
+      (multiple-value-bind (turn remainder) (round angle (/ pi 2))
+        (let ((co (if (zerop remainder) (aref #(1 0 -1 0) (mod turn 4)) (cos angle)))
+              (si (if (zerop remainder) (aref #(0 1 0 -1) (mod turn 4)) (sin angle))))
+          (values (+ x (* a co) (* c si)) (+ y (* b co) (* d si))))))))
+
+(defun conic-box (r &key (thickness 0))
+  (if (null (ellipse-start-angle r))
+      (multiple-value-call #'elliptical-arc-box (ellipse-center-position r) (ellipse-radii r)
+                           :thickness thickness)
+      (multiple-value-bind (a b c d) (ellipse-radii r)
+        (let ((angles (list (ellipse-start-angle r) (ellipse-end-angle r)))
+              (coords (unless thickness (multiple-value-list (ellipse-center-position r)))))
+          (flet ((extrema (x y)
+                   (unless (= x y 0)
+                     (let ((angle (atan (float y 1d0) (float x 1d0))))
+                       (when (arc-includes-p r angle) (push angle angles))
+                       (when (arc-includes-p r (+ angle pi)) (push (+ angle pi) angles))))))
+            (extrema a c) (extrema b d))
+          (dolist (angle angles)
+            (multiple-value-bind (x y) (conic-position r angle) (push y coords) (push x coords)))
+          (coordinate-sequence-box coords)))))
 
 
-(defclass <standard-elliptical-arc>
-    (<ellipse-mixin> <elliptical-arc>) () (declare (dylan-modifiers sealed)))
+(defclass standard-elliptical-arc (conic elliptical-arc) ())
 
-(define-domain make sealed singleton (<standard-elliptical-arc>))
-(define-domain initialize sealed <standard-elliptical-arc>)
+(defun elliptical-arc-p (object) (typep object 'elliptical-arc))
 
 ;--- Should signal <ellipse-not-well-defined> if the axes are collinear
-(defun make-elliptical-arc
-    ((center-x <real>) (center-y <real>)
-     (radius-1-dx <real>) (radius-1-dy <real>) (radius-2-dx <real>) (radius-2-dy <real>)
-     &key start-angle end-angle) (declare (dylan-modifiers inline))
- (declare (dylan-results (arc <standard-elliptical-arc>)))
-  (make <standard-elliptical-arc>
-       :center-x center-x :center-y center-y
-       :radius-1-dx radius-1-dx :radius-1-dy radius-1-dy
-       :radius-2-dx radius-2-dx :radius-2-dy radius-2-dy
-       :start-angle (dylan-case
-                      start-angle => (as <single-float> start-angle)
-                      end-angle => 0.0
-                      otherwise => nil)
-       :end-angle (dylan-case
-                    end-angle => (as <single-float> end-angle)
-                    start-angle => $2pi
-                    otherwise => nil)))
+(defun make-elliptical-arc (x y a b c d &key start-angle end-angle)
+  (make-conic 'standard-elliptical-arc (make-point x y) a b c d start-angle end-angle))
 
 ;--- Should signal <ellipse-not-well-defined> if the axes are collinear
-(defun make-elliptical-arc*
-    ((center-point <standard-point>)
-     (radius-1-dx <real>) (radius-1-dy <real>) (radius-2-dx <real>) (radius-2-dy <real>)
-     &key start-angle end-angle) (declare (dylan-modifiers inline))
- (declare (dylan-results (arc <standard-elliptical-arc>)))
-  (make <standard-elliptical-arc>
-       :center-point center-point
-       :center-x (point-x center-point) :center-y (point-y center-point)
-       :radius-1-dx radius-1-dx :radius-1-dy radius-1-dy
-       :radius-2-dx radius-2-dx :radius-2-dy radius-2-dy
-       :start-angle (dylan-case
-                      start-angle => (as <single-float> start-angle)
-                      end-angle => 0.0
-                      otherwise => nil)
-       :end-angle (dylan-case
-                    end-angle => (as <single-float> end-angle)
-                    start-angle => $2pi
-                    otherwise => nil)))
+(defun make-elliptical-arc* (center a b c d &key start-angle end-angle)
+  (make-conic 'standard-elliptical-arc center a b c d start-angle end-angle))
 
-(defmethod make
-    ((class (eql <elliptical-arc>))
-     &key center-point radius-1-dx radius-1-dy radius-2-dx radius-2-dy
-          start-angle end-angle) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (arc <standard-elliptical-arc>)))
+(defmethod make-instance
+    ((class (eql (find-class 'elliptical-arc))) &rest args
+     &key center-point radius-1-dx radius-1-dy radius-2-dx radius-2-dy start-angle end-angle)
+  (declare (ignore args))
   (make-elliptical-arc* center-point
-                       radius-1-dx radius-1-dy radius-2-dx radius-2-dy
-                       :start-angle start-angle :end-angle end-angle))
+                        radius-1-dx radius-1-dy radius-2-dx radius-2-dy
+                        :start-angle start-angle :end-angle end-angle))
 
 (defmethod transform-region
-    ((transform <transform>) (ellipse <standard-elliptical-arc>))
- (declare (dylan-results (arc <standard-elliptical-arc>)))
-  (multiple-value-bind (cx cy) (transform-position transform (%center-x ellipse) (%center-y ellipse)))
-  (multiple-value-bind (r1-dx r1-dy) (transform-distance
-        transform (%radius-1-dx ellipse) (%radius-1-dy ellipse)))
-  (multiple-value-bind (r2-dx r2-dy) (transform-distance
-        transform (%radius-2-dx ellipse) (%radius-2-dy ellipse)))
-  (let ((start-angle (ellipse-start-angle ellipse))))
-  (let ((end-angle (ellipse-end-angle ellipse))))
-  (when start-angle                ; non-#f => end angle is non-#f
-    (multiple-value-bind (sa ea) (transform-angles transform start-angle end-angle))
-    (setf start-angle sa)
-    (setf end-angle ea))
-  (make-elliptical-arc cx cy r1-dx r1-dy r2-dx r2-dy
-                      :start-angle start-angle :end-angle end-angle))
+    ((transform transform) (ellipse elliptical-arc))
+  (let ((start-angle (ellipse-start-angle ellipse))
+        (end-angle (ellipse-end-angle ellipse)))
+    (when start-angle                ; non-#f => end angle is non-#f
+      (assert end-angle))
+    (transform-conic transform ellipse start-angle end-angle)))
 
 (defmethod box-edges
-    ((ellipse <standard-elliptical-arc>))
- (declare (dylan-results (left <integer>) (top <integer>) (right <integer>) (bottom <integer>)))
-  (elliptical-arc-box (%center-x ellipse) (%center-y ellipse)
-                     (%radius-1-dx ellipse) (%radius-1-dy ellipse)
-                     (%radius-2-dx ellipse) (%radius-2-dy ellipse)
-                     :start-angle (ellipse-start-angle ellipse)
-                     :end-angle (ellipse-end-angle ellipse)))
+    ((ellipse elliptical-arc))
+  (conic-box ellipse))
+
+(defun conic-equal (a b)
+  (and (equalp (multiple-value-list (ellipse-center-position a))
+               (multiple-value-list (ellipse-center-position b)))
+       (equalp (multiple-value-list (ellipse-radii a)) (multiple-value-list (ellipse-radii b)))
+       (equalp (ellipse-start-angle a) (ellipse-start-angle b))
+       (equalp (ellipse-end-angle a) (ellipse-end-angle b))))
 
 (defmethod region-equal
-    ((e1 <standard-elliptical-arc>) (e2 <standard-elliptical-arc>)) (declare (dylan-results (true? <boolean>)))
-  (and (and (and (and (and (and (and (equal (%center-x e1) (%center-x e2))
-  (equal (%center-y e1) (%center-y e2)))
-  (equal (%radius-1-dx e1) (%radius-1-dx e2)))
-  (equal (%radius-1-dy e1) (%radius-1-dy e2)))
-  (equal (%radius-2-dx e1) (%radius-2-dx e2)))
-  (equal (%radius-2-dy e1) (%radius-2-dy e2)))
-  (equal (ellipse-start-angle e1) (ellipse-start-angle e2)))
-  (equal (ellipse-end-angle e1) (ellipse-end-angle e2))))
+    ((e1 elliptical-arc) (e2 elliptical-arc))
+  (conic-equal e1 e2))
 
-(defmethod region-contains-position?
-    ((ellipse <standard-elliptical-arc>) (x <real>) (y <real>)) (declare (dylan-results (true? <boolean>)))
-  (multiple-value-bind (left top right bottom) (box-edges ellipse))
-  (and (ltrb-contains-position? left top right bottom
-                          (fix-coordinate x) (fix-coordinate y))
-  (position-on-thick-ellipse? (- x (%center-x ellipse)) (- y (%center-y ellipse))
-                               (%radius-1-dx ellipse) (%radius-1-dy ellipse)
-                               (%radius-2-dx ellipse) (%radius-2-dy ellipse))))
+(defun conic-contains-position-p (r x y predicate)
+  (multiple-value-bind (cx cy) (ellipse-center-position r)
+    (multiple-value-bind (a b c d) (ellipse-radii r)
+      (let ((dx (- x cx)) (dy (- y cy)) (det (- (* a d) (* b c))))
+        (and (not (zerop det))
+             (funcall predicate dx dy a b c d)
+             (or (= dx dy 0) (null (ellipse-start-angle r))
+                 (arc-includes-p r (atan (float (/ (- (* a dy) (* b dx)) det) 1d0)
+                                         (float (/ (- (* d dx) (* c dy)) det) 1d0)))))))))
+
+(defmethod region-contains-position-p
+    ((ellipse elliptical-arc) x y)
+  (and (multiple-value-call #'ltrb-contains-position-p (box-edges ellipse)
+         (values (fix-coordinate x) (fix-coordinate y)))
+       (conic-contains-position-p ellipse x y #'position-on-thick-ellipse-p)))
 
 
-(defclass <standard-ellipse>
-    (<ellipse-mixin> <ellipse>) () (declare (dylan-modifiers sealed)))
+(defclass standard-ellipse (conic ellipse) ())
 
-(define-domain make sealed singleton (<standard-ellipse>))
-(define-domain initialize sealed <standard-ellipse>)
+(defun ellipse-p (object) (typep object 'ellipse))
 
-(defun make-ellipse
-    ((center-x <real>) (center-y <real>)
-     (radius-1-dx <real>) (radius-1-dy <real>) (radius-2-dx <real>) (radius-2-dy <real>)
-     &key start-angle end-angle) (declare (dylan-modifiers inline))
- (declare (dylan-results (ellipse <standard-ellipse>)))
-  (make <standard-ellipse>
-       :center-x center-x :center-y center-y
-       :radius-1-dx radius-1-dx :radius-1-dy radius-1-dy
-       :radius-2-dx radius-2-dx :radius-2-dy radius-2-dy
-       :start-angle (dylan-case
-                      start-angle => (as <single-float> start-angle)
-                      end-angle => 0.0
-                      otherwise => nil)
-       :end-angle (dylan-case
-                    end-angle => (as <single-float> end-angle)
-                    start-angle => $2pi
-                    otherwise => nil)))
+(defun make-ellipse (x y a b c d &key start-angle end-angle)
+  (make-conic 'standard-ellipse (make-point x y) a b c d start-angle end-angle))
 
-(defun make-ellipse*
-    ((center-point <standard-point>)
-     (radius-1-dx <real>) (radius-1-dy <real>) (radius-2-dx <real>) (radius-2-dy <real>)
-     &key start-angle end-angle) (declare (dylan-modifiers inline))
- (declare (dylan-results (ellipse <standard-ellipse>)))
-  (make <standard-ellipse>
-       :center-point center-point
-       :center-x (point-x center-point) :center-y (point-y center-point)
-       :radius-1-dx radius-1-dx :radius-1-dy radius-1-dy
-       :radius-2-dx radius-2-dx :radius-2-dy radius-2-dy
-       :start-angle (dylan-case
-                      start-angle => (as <single-float> start-angle)
-                      end-angle => 0.0
-                      otherwise => nil)
-       :end-angle (dylan-case
-                    end-angle => (as <single-float> end-angle)
-                    start-angle => $2pi
-                    otherwise => nil)))
+(defun make-ellipse* (center a b c d &key start-angle end-angle)
+  (make-conic 'standard-ellipse center a b c d start-angle end-angle))
 
-(defmethod make
-    ((class (eql <ellipse>))
-     &key center-point radius-1-dx radius-1-dy radius-2-dx radius-2-dy
-         start-angle end-angle) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (ellipse <standard-ellipse>)))
+(defmethod make-instance
+    ((class (eql (find-class 'ellipse))) &rest args
+     &key center-point radius-1-dx radius-1-dy radius-2-dx radius-2-dy start-angle end-angle)
+  (declare (ignore args))
   (make-ellipse* center-point
-                radius-1-dx radius-1-dy radius-2-dx radius-2-dy
-                :start-angle start-angle :end-angle end-angle))
+                 radius-1-dx radius-1-dy radius-2-dx radius-2-dy
+                 :start-angle start-angle :end-angle end-angle))
 
 (defmethod transform-region
-    ((transform <transform>) (ellipse <standard-ellipse>))
- (declare (dylan-results (ellipse <standard-ellipse>)))
-  (multiple-value-bind (cx cy) (transform-position transform (%center-x ellipse) (%center-y ellipse)))
-  (multiple-value-bind (r1-dx r1-dy) (transform-distance transform (%radius-1-dx ellipse) (%radius-1-dy ellipse)))
-  (multiple-value-bind (r2-dx r2-dy) (transform-distance transform (%radius-2-dx ellipse) (%radius-2-dy ellipse)))
-  (let ((start-angle (ellipse-start-angle ellipse))))
-  (let ((end-angle (ellipse-end-angle ellipse))))
-  (when start-angle                ; non-#f => end angle is non-#f
-    (multiple-value-bind (sa ea) (transform-angles transform start-angle end-angle))
-    (setf start-angle sa)
-    (setf end-angle ea))
-  (make-ellipse cx cy r1-dx r1-dy r2-dx r2-dy
-               :start-angle start-angle :end-angle end-angle))
+    ((transform transform) (ellipse ellipse))
+  (let ((start-angle (ellipse-start-angle ellipse))
+        (end-angle (ellipse-end-angle ellipse)))
+    (when start-angle                ; non-#f => end angle is non-#f
+      (assert end-angle))
+    (transform-conic transform ellipse start-angle end-angle)))
 
 (defmethod box-edges
-    ((ellipse <standard-ellipse>))
- (declare (dylan-results (left <integer>) (top <integer>) (right <integer>) (bottom <integer>)))
-  (elliptical-arc-box (%center-x ellipse) (%center-y ellipse)
-                     (%radius-1-dx ellipse) (%radius-1-dy ellipse)
-                     (%radius-2-dx ellipse) (%radius-2-dy ellipse)
-                     :start-angle (ellipse-start-angle ellipse)
-                     :end-angle (ellipse-end-angle ellipse)
-                     :thickness nil)        ; filled...
+    ((ellipse ellipse))
+  (conic-box ellipse :thickness nil)        ; filled...
 )
 
 (defmethod region-equal
-    ((e1 <standard-ellipse>) (e2 <standard-ellipse>)) (declare (dylan-results (true? <boolean>)))
-  (and (and (and (and (and (and (and (equal (%center-x e1) (%center-x e2))
-  (equal (%center-y e1) (%center-y e2)))
-  (equal (%radius-1-dx e1) (%radius-1-dx e2)))
-  (equal (%radius-1-dy e1) (%radius-1-dy e2)))
-  (equal (%radius-2-dx e1) (%radius-2-dx e2)))
-  (equal (%radius-2-dy e1) (%radius-2-dy e2)))
-  (equal (ellipse-start-angle e1) (ellipse-start-angle e2)))
-  (equal (ellipse-end-angle e1) (ellipse-end-angle e2))))
+    ((e1 ellipse) (e2 ellipse))
+  (conic-equal e1 e2))
 
-(defmethod region-contains-position?
-    ((ellipse <standard-ellipse>) (x <real>) (y <real>)) (declare (dylan-results (true? <boolean>)))
-  (multiple-value-bind (left top right bottom) (box-edges ellipse))
-  (and (ltrb-contains-position? left top right bottom
-                          (fix-coordinate x) (fix-coordinate y))
-  (position-inside-ellipse? (- x (%center-x ellipse)) (- y (%center-y ellipse))
-                             (%radius-1-dx ellipse) (%radius-1-dy ellipse)
-                             (%radius-2-dx ellipse) (%radius-2-dy ellipse))))
+(defmethod region-contains-position-p
+    ((ellipse ellipse) x y)
+  (conic-contains-position-p ellipse x y #'position-inside-ellipse-p))

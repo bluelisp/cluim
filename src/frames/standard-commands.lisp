@@ -5,82 +5,72 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+(in-package #:cluim)
+
+(export '(*standard-file-command-table* *standard-edit-command-table*
+          *standard-view-command-table* *standard-windows-command-table*
+          *standard-help-command-table* new-document open-document close-document
+          save-document save-document-as save-all-documents note-document-changed
+          command-undo command-redo clipboard-cut clipboard-copy clipboard-paste
+          clipboard-clear))
+
 ;/ Standard commands and command tables
 
 ;/ "File"
 
 ; The document protocol, such as it is
-(define-protocol <<document>>
-  function (new-document
-    frame :: <abstract-frame>) (=> &rest values)
-  function (open-document
-    frame :: <abstract-frame> &key document) (=> &rest values)
-  function (close-document
-    frame :: <abstract-frame> &key document) (=> &rest values)
-  function (save-document
-    frame :: <abstract-frame> &key document) (=> &rest values)
-  function (save-document-as
-    frame :: <abstract-frame> &key document) (=> &rest values)
-  function (save-all-documents
-    frame :: <abstract-frame>) (=> &rest values)
-  function (note-document-changed
-    frame :: <abstract-frame> document :: <object>) (=>))
+(defgeneric new-document (frame))
+(defgeneric open-document (frame &key document))
+(defgeneric close-document (frame &key document))
+(defgeneric save-document (frame &key document))
+(defgeneric save-document-as (frame &key document))
+(defgeneric save-all-documents (frame))
+(defgeneric note-document-changed (frame document))
 
-(define-command-table *standard-file-command-table* *global-command-table*
-  menu-item (equal "New..." new-document)
-  menu-item (equal "Open..." open-document)
-  menu-item (equal "Close" close-document)
-  separator
-  menu-item (equal "Save" save-document)
-  menu-item (equal "Save As..." save-document-as)
-  menu-item (equal "Save All" save-all-documents)
-  separator
-  menu-item (equal "Exit" exit-frame))
+(define-command-table *standard-file-command-table* (*global-command-table*)
+  (:menu-item "New..." #'new-document)
+  (:menu-item "Open..." #'open-document)
+  (:menu-item "Close" #'close-document)
+  (:separator)
+  (:menu-item "Save" #'save-document)
+  (:menu-item "Save As..." #'save-document-as)
+  (:menu-item "Save All" #'save-all-documents)
+  (:separator)
+  (:menu-item "Exit" #'exit-frame))
 
 
 ;/ "Edit"
 
-(defgeneric command-undo
-    ((frame <abstract-frame>)) (declare (dylan-modifiers open))) (=> &rest values)
+(defgeneric command-undo (frame))
+(defgeneric command-redo (frame))
+(defgeneric clipboard-cut (frame))
+(defgeneric clipboard-copy (frame))
+(defgeneric clipboard-paste (frame))
+(defgeneric clipboard-clear (frame))
 
-(defgeneric command-redo
-    ((frame <abstract-frame>)) (declare (dylan-modifiers open))) (=> &rest values)
-
-(defgeneric clipboard-cut
-    ((frame <abstract-frame>)) (declare (dylan-modifiers open))) (=> &rest values)
-
-(defgeneric clipboard-copy
-    ((frame <abstract-frame>)) (declare (dylan-modifiers open))) (=> &rest values)
-
-(defgeneric clipboard-paste
-    ((frame <abstract-frame>)) (declare (dylan-modifiers open))) (=> &rest values)
-
-(defgeneric clipboard-clear
-    ((frame <abstract-frame>)) (declare (dylan-modifiers open))) (=> &rest values)
-
-(define-command-table *standard-edit-command-table* *global-command-table*
-  menu-item (equal "Undo" command-undo)
-  menu-item (equal "Redo" command-redo)
-  separator
-  menu-item (equal "Cut" clipboard-cut)
-  menu-item (equal "Copy" clipboard-copy)
-  menu-item (equal "Paste" clipboard-paste)
-  menu-item (equal "Clear" clipboard-clear))
+(define-command-table *standard-edit-command-table* (*global-command-table*)
+  (:menu-item "Undo" #'command-undo)
+  (:menu-item "Redo" #'command-redo)
+  (:separator)
+  (:menu-item "Cut" #'clipboard-cut)
+  (:menu-item "Copy" #'clipboard-copy)
+  (:menu-item "Paste" #'clipboard-paste)
+  (:menu-item "Clear" #'clipboard-clear))
 
 
 ;/ "View"
 
-(define-command-table *standard-view-command-table* *global-command-table*)
+(define-command-table *standard-view-command-table* (*global-command-table*))
 
 
 ;/ "Windows"
 
-(define-command-table *standard-windows-command-table* *global-command-table*)
+(define-command-table *standard-windows-command-table* (*global-command-table*))
 
 
 ;/ "Help"
 
-(define-command-table *standard-help-command-table* *global-command-table*
-  menu-item (equal "Topics..." <help-on-topics>)
-  separator
-  menu-item (equal "About..." <help-on-version>))
+(define-command-table *standard-help-command-table* (*global-command-table*)
+  (:menu-item "Topics..." 'help-on-topics)
+  (:separator)
+  (:menu-item "About..." 'help-on-version))

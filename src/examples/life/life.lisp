@@ -5,6 +5,9 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim.life)
+
 ;
 ; Startup code.
 ;
@@ -14,10 +17,9 @@
 ; (i.e., this is where the debugger stops your application when you
 ; choose Application > Debug or Application > Interact).
 
-(defmethod life () (declare (dylan-results))
-  (let ((frame (make <life-frame> :title "Life"))))
-  (start-frame frame))
+(defun life (&key port)
+  (let ((frame (make-instance 'life-frame)))
+    (if port (start-frame frame :port port) (start-frame frame))
+    frame))
 
-
-(progn
-  (life))
+;; Invoke LIFE explicitly from the launcher or REPL.

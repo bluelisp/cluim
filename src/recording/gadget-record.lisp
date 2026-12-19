@@ -5,198 +5,182 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-#|
-/// Implementation of output-records that contain gadgets
+(in-package #:cluim)
 
-define sealed class <gadget-record> (<basic-composite-record>)
-  sealed slot output-record-gadget = #f;
-  sealed slot %optional-values = #[];
-  sealed slot %cache-value = #f, init-keyword: cache-value:;
-end class <gadget-record>;
+(export '(gadget-record output-record-gadget with-output-as-gadget
+          do-with-output-as-gadget with-deferred-gadget-updates))
 
-define sealed domain make (singleton(<gadget-record>));
-define sealed domain initialize (<gadget-record>);
+;;; Implementation of output-records that contain gadgets
 
-define method initialize (record :: <gadget-record>, #key cache-test)
-  // Accept 'cache-test:' as an initarg
-  ignore(cache-test);
-  next-method()
-end method initialize;
+(defclass gadget-record (basic-composite-record)
+  ((gadget :initform nil :accessor output-record-gadget)
+   (optional-values :initform nil :accessor gadget-record-optional-values)
+   (cache-value :initarg :cache-value :initform nil :reader gadget-record-cache-value)))
 
-define method do-recompute-region
-        (record :: <gadget-record>) => (left, top, right, bottom)
-  box-edges(record)
-end method do-recompute-region;
+(defmethod initialize-instance :after ((record gadget-record) &key cache-test)
+  ; Accept 'cache-test:' as an initarg
+  (declare (ignore cache-test)))
 
-define method note-transform-changed
-    (record :: <gadget-record>) => ()
-  next-method();
-  update-gadget-position(record)
-end method note-transform-changed;
+(defmethod do-recompute-region ((record gadget-record))
+  (box-edges record))
 
-define method update-gadget-position (record :: <gadget-record>) => ()
-  let gadget = output-record-gadget(record);
-  when (gadget & output-record-sheet(record))
-    let (x, y) = sheet-position(record);
-    set-sheet-position(gadget, x, y)
-  end
-end method update-gadget-position;
+(defun update-gadget-position (record)
+  (let ((gadget (output-record-gadget record)))
+    (when (and gadget (sheet-parent gadget))
+      (multiple-value-bind (left top right bottom)
+          (multiple-value-call #'transform-box
+            (sheet-device-transform record) (box-edges record))
+        (let ((x (floor left)) (y (floor top)))
+          (unless (equal (list x y (ceiling right) (ceiling bottom))
+                         (multiple-value-list (sheet-edges gadget)))
+            (multiple-value-bind (wx wy) (sheet-to-window (sheet-parent gadget) x y)
+              (allocate-space gadget wx wy (- (ceiling right) x) (- (ceiling bottom) y)))
+            (when (sheet-mapped-p gadget) (repaint gadget)))))))
+  record)
 
-define method handle-repaint
-    (record :: <gadget-record>, medium :: <medium>, region :: <region>) => ()
-  ignore(region, medium);
-  let gadget = output-record-gadget(record);
-  when (sheet-mapped?(gadget))
-    //---*** Does this need to reset the medium state?
-    //---*** Does it need to look at 'port-handles-repaint?'?
-    // Use '$everywhere' to ensure the gadget really gets drawn
-    repaint-sheet(gadget, $everywhere)
-  end
-end method handle-repaint;
+(defmethod invalidate-cached-transform :after ((record gadget-record))
+  (update-gadget-position record))
 
-// Options can be X:, Y:, MOVE-CARET?:, and gadget initargs
-define macro with-output-as-gadget
-  { with-output-as-gadget (?sheet:variable, #rest ?options:expression) ?:body end }
-    => { begin
-           let with-output-as-gadget-body
-             = method (_framem)
-                 with-frame-manager (_framem)
-                   ?body
-                 end
-               end method;
-           do-with-output-as-gadget(?sheet, with-output-as-gadget-body, ?options)
-         end }
-end macro with-output-as-gadget;
+(defmethod wrapping-layout-children ((pane recording-pane))
+  (remove-if (lambda (child) (member child (recorded-gadgets pane))) (call-next-method)))
 
-define method do-with-output-as-gadget
-    (sheet, continuation :: <function>, #rest initargs,
-     #key x, y, move-caret? = #t, cache-test, cache-value, update-gadget)
- => (gadget :: <sheet>, record :: <output-record>)
-  dynamic-extent(initargs);
-  ignore(cache-test, cache-value);
-  with-keywords-removed (initargs = initargs, #[update-gadget:, move-caret?:])
-    let framem = frame-manager(sheet);
-    unless (x & y)
-      let (_x, _y) = sheet-caret-position(sheet);
-      x := _x;
-      y := _y
-    end;
-    let new = #f;
-    let gadget = #f;
-    let record
-      = with-output-recording-options (sheet, draw?: #f, record?: #t)
-          local method with-new-output-record-body (record) => ()
-                  unless (gadget := output-record-gadget(record))
-                    let (#rest vals) = continuation(framem);
-                    gadget := head(vals);
-                    record.%optional-values := tail(vals);
-                    new := #t
-                  end
-                end method;
-          dynamic-extent(with-new-output-record-body);
-          apply(do-with-new-output-record, sheet, with-new-output-record-body,
-                record-class: <gadget-record>,
-                constructor: <gadget-record>-constructor, initargs)
-        end;
-    case
-      new =>
-        attach-gadget-record(record, gadget, sheet, x, y);
-      update-gadget =>
-        apply(update-gadget, record, gadget, record.%optional-values)
-    end;
-    repaint-sheet(record, $everywhere);
-    when (move-caret?)
-      move-caret-beyond-output-record(sheet, record)
-    end;
-    values(gadget, record)
-  end
-end method do-with-output-as-gadget;
+(defmethod handle-repaint ((record gadget-record) (medium medium) (region region))
+  (declare (ignore region medium))
+  (let ((gadget (output-record-gadget record)))
+    (when (and gadget (sheet-mapped-p gadget))
+      ;---*** Does this need to reset the medium state?
+      ;---*** Does it need to look at 'port-handles-repaint?'?
+      ; Use '$everywhere' to ensure the gadget really gets drawn
+      (repaint-sheet gadget +everywhere+))))
 
-//---*** Finish this
-define method attach-gadget-record
-    (record :: <gadget-record>, gadget :: <sheet>, sheet :: <sheet>, x, y)
-  // Just in case
-  sheet-mapped?(gadget) := #f;
-  add-child(sheet, gadget);
-  // In order to be able to determine the space the gadget has to be
-  // added to the parent and, hopefully, grafted
-  assert(port(sheet),
-         "The gadget %= is not attached", gadget);
-  output-record-gadget(record) := gadget;
-  let space-req = compose-space(gadget);
-  begin
-    let (abs-x, abs-y) = point-position(sheet-output-record-position(sheet));
-    dec!(x, abs-x);
-    dec!(y, abs-y);
-    let (cx, cy) = stream-caret-position(sheet);
-    record.%start-x := cx - abs-x;
-    record.%start-y := cy - abs-y;
-    let (w, w-, w+, h, h-, h+) = space-requirement-components(gadget, space-req);
-    ignore(w-, w+, h-, h+);
-    sheet-region(record)
-      := set-box-edges(sheet-region(record), x, y, x + w, y + h);
-    //--- We could probably just use 'recompute-extent-for-changed-child'
-    when (sheet-parent(record))
-      recompute-region(record)
-    end
-  end;
-  when (output-record-sheet(record))
-    update-gadget-position(record);
-    sheet-mapped?(gadget) := #t
-  end
-end method attach-gadget-record;
+(defmethod replay-output-record ((record gadget-record) medium &key transform clip)
+  (declare (ignore medium transform clip))
+  ;; The live child is drawn by its own pane/media and follows the record's
+  ;; position in the history. Replaying a history does not create another child.
+  record)
 
-//---*** Is this just 'note-child-added'?  Or is is 'note-sheet-grafted'?
-define method note-output-record-attached (record :: <gadget-record>, sheet)
-  ignore(sheet);
-  next-method();
-  when (output-record-gadget(record) & port(output-record-gadget(record)))
-    update-gadget-position(record);
-    update-gadget-state(record, #t)
-  end
-end method note-output-record-attached;
+(defmethod hit-test-output-record
+    ((record gadget-record) x y &key (transform +identity-transform+) clip medium)
+  (declare (ignore medium))
+  (when (and (or (null clip) (region-contains-position-p clip x y))
+             (region-contains-position-p
+              (transform-region (compose-transforms transform (sheet-transform record))
+                                (sheet-region record))
+              x y))
+    record))
 
-//---*** Is this just 'note-child-removed'?  Or is is 'note-sheet-degrafted'?
-define method note-output-record-detached (record :: <gadget-record>)
-  next-method();
-  update-gadget-state(record, #f)
-end method note-output-record-detached;
+; Options can be X:, Y:, MOVE-CARET?:, and gadget initargs
+(defmacro with-output-as-gadget ((sheet &rest options) &body body)
+  (let ((manager (gensym "FRAME-MANAGER")))
+    `(do-with-output-as-gadget
+      ,sheet (lambda (,manager) (with-frame-manager (,manager) ,@body)) ,@options)))
 
-define thread variable *deferred-gadget-updates* = #f;
+(defgeneric do-with-output-as-gadget (sheet continuation &key &allow-other-keys))
+(defmethod do-with-output-as-gadget
+    ((sheet recording-pane) (continuation function)
+     &key x y (move-caret t) (move-caret? move-caret) cache-test cache-value update-gadget
+     &allow-other-keys)
+  (let* ((manager (frame-manager sheet))
+         (parent (or (sheet-output-record sheet) (sheet-output-history sheet)))
+         (record (and cache-test
+                      (find-if (lambda (child)
+                                 (and (typep child 'gadget-record)
+                                      (funcall cache-test cache-value
+                                               (gadget-record-cache-value child))))
+                               (sheet-children parent)))))
+    (unless (and x y)
+      (multiple-value-setq (x y) (sheet-caret-position sheet)))
+    (if record
+        (when update-gadget
+          (apply update-gadget record (output-record-gadget record)
+                 (gadget-record-optional-values record)))
+        (destructuring-bind (gadget &rest optional-values)
+            (multiple-value-list (funcall continuation manager))
+          (setf record (make-instance 'gadget-record :cache-value cache-value)
+                (gadget-record-optional-values record) optional-values)
+          (attach-gadget-record record gadget parent x y)
+          (add-output-record sheet record)))
+    (when move-caret? (move-caret-beyond-output-record sheet record))
+    (values (output-record-gadget record) record)))
 
-define macro with-deferred-gadget-updates
-  { with-deferred-gadget-updates ?:body end }
-    => { begin
-           let with-deferred-gadget-updates-body
-             = method (_framem) ?body end;
-           do-with-deferred-gadget-updates(with-deferred-gadget-updates-body)
-         end }
-end macro with-deferred-gadget-updates;
+;---*** Finish this
+(defun attach-gadget-record (record gadget parent x y)
+  (check-type gadget sheet)
+  (assert (null (sheet-parent gadget)) () "Recorded gadget ~S already has a parent." gadget)
+  ; Just in case
+  (setf (sheet-mapped-p gadget :do-repaint nil) nil)
+  ; In order to be able to determine the space the gadget has to be
+  ; added to the parent and, hopefully, grafted
+  ;; CL panes compose space without a native mirror.
+  (setf (output-record-gadget record) gadget)
+  (multiple-value-bind (width height) (compose-space gadget)
+    (multiple-value-bind (local-x local-y)
+        (untransform-position (sheet-device-transform parent) x y)
+      (setf (sheet-region record)
+            (make-bounding-box local-x local-y (+ local-x width) (+ local-y height)))))
+  ;--- We could probably just use 'recompute-extent-for-changed-child'
+  (when (sheet-parent record) (recompute-region record)))
 
-define method do-with-deferred-gadget-updates (continuation :: <function>) => (#rest values)
-  if (*deferred-gadget-updates*)
-    continuation()
-  else
-    dynamic-bind (*deferred-gadget-updates* = make(<stretchy-vector>))
-      block ()
-        continuation()
-      cleanup
-        let _list
-          = remove-duplicates(*deferred-gadget-updates*,
-                              test: method (_x, _y) head(_x) == head(_y) end);
-        do(method (x) sheet-mapped?(first(x)) := second(x) end,
-           _list);
-        _list
-      end
-    end
-  end
-end method do-with-deferred-gadget-updates;
+;---*** Is this just 'note-child-added'?  Or is is 'note-sheet-grafted'?
+(defgeneric note-output-record-attached (record sheet))
+(defmethod note-output-record-attached (record sheet)
+  (declare (ignore record sheet)))
 
-define method update-gadget-state (record :: <gadget-record>, state)
-  if (*deferred-gadget-updates*)
-    add!(*deferred-gadget-updates*, list(output-record-gadget(record), state))
-  else
-    sheet-mapped?(output-record-gadget(record)) := state
-  end
-end method update-gadget-state;
-|#
+(defmethod note-output-record-attached ((record gadget-record) sheet)
+  (update-gadget-state record sheet))
+
+(defmethod note-child-added :after ((parent output-record) (child output-record))
+  (let ((sheet (top-level-sheet child)))
+    (when (typep sheet 'recording-pane)
+      (do-sheet-tree (lambda (record) (note-output-record-attached record sheet)) child))))
+
+;---*** Is this just 'note-child-removed'?  Or is is 'note-sheet-degrafted'?
+(defgeneric note-output-record-detached (record))
+(defmethod note-output-record-detached (record)
+  (declare (ignore record)))
+
+(defmethod note-output-record-detached ((record gadget-record))
+  (update-gadget-state record nil))
+
+(defmethod note-child-removed :after ((parent output-record) (child output-record))
+  (when (typep (top-level-sheet parent) 'recording-pane)
+    (do-sheet-tree #'note-output-record-detached child)))
+
+(defmethod (setf sheet-output-history) :around ((history output-record) (pane recording-pane))
+  (let ((old-history (sheet-output-history pane)))
+    (unless (eq old-history history)
+      (when old-history (do-sheet-tree #'note-output-record-detached old-history)))
+    (prog1 (call-next-method)
+      (unless (eq old-history history)
+        (do-sheet-tree (lambda (record) (note-output-record-attached record pane)) history)))))
+
+(defvar *deferred-gadget-updates* nil)
+
+(defmacro with-deferred-gadget-updates (&body body)
+  `(do-with-deferred-gadget-updates (lambda () ,@body)))
+
+(defun do-with-deferred-gadget-updates (continuation)
+  (if *deferred-gadget-updates*
+      (funcall continuation)
+      (let ((updates (make-hash-table :test #'eq)))
+        (unwind-protect
+             (let ((*deferred-gadget-updates* updates))
+               (funcall continuation))
+          (maphash #'update-gadget-state updates)))))
+
+(defun update-gadget-state (record sheet)
+  (let* ((gadget (output-record-gadget record))
+         (parent (and gadget (sheet-parent gadget))))
+    (cond (*deferred-gadget-updates* (setf (gethash record *deferred-gadget-updates*) sheet))
+          (gadget
+           (when (and parent (not (eq parent sheet)))
+             (setf (recorded-gadgets parent) (remove gadget (recorded-gadgets parent)))
+             (remove-child parent gadget))
+           (when sheet
+             (unless (eq parent sheet)
+               (push gadget (recorded-gadgets sheet))
+               (add-child sheet gadget))
+             (update-gadget-position record)
+             (when (sheet-mapped-p sheet)
+               (setf (sheet-mapped-p gadget :do-repaint nil) t)
+               (repaint gadget)))))))

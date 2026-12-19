@@ -5,36 +5,33 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+(in-package #:cluim)
+
+(export '(basic-embedded-frame embedded-top-level-sheet))
+
 ;/ Embedded frames
 
-(defclass <basic-embedded-frame> (<basic-frame>) ((dylan-slot
-  sealed slot %layout :: false-or (<sheet>) = nil ,
-    :init-keyword :layout)) (declare (dylan-modifiers open abstract primary)))
+(defclass basic-embedded-frame (basic-frame)
+  ((layout :initarg :layout :initform nil :accessor %layout)))
 
+(defmethod frame-layout ((frame basic-embedded-frame)) (%layout frame))
+(defmethod (setf frame-layout) (layout (frame basic-embedded-frame))
+  (setf (%layout frame) layout))
 
-(defmethod frame-menu-bar
-    ((frame <basic-embedded-frame>)) (declare (dylan-results (menu-bar (singleton nil))))
-  nil)
+(defmethod frame-menu-bar ((frame basic-embedded-frame)) nil)
+(defmethod frame-tool-bar ((frame basic-embedded-frame)) nil)
+(defmethod frame-status-bar ((frame basic-embedded-frame)) nil)
+(defmethod frame-command-table ((frame basic-embedded-frame)) nil)
 
-(defmethod frame-tool-bar
-    ((frame <basic-embedded-frame>)) (declare (dylan-results (menu-bar (singleton nil))))
-  nil)
+(defmethod generate-panes ((framem frame-manager) (frame basic-embedded-frame))
+  (frame-layout frame))
 
-(defmethod frame-status-bar
-    ((frame <basic-embedded-frame>)) (declare (dylan-results (menu-bar (singleton nil))))
-  nil)
+(defclass embedded-top-level-sheet (top-level-sheet) ())
 
-
-(defclass <embedded-top-level-sheet>
-    (<top-level-sheet>) () (declare (dylan-modifiers open abstract)))
-
-(defmethod frame-top-level-sheet-class
-    ((frame <basic-embedded-frame>) &key) (declare (dylan-results (class <class>)))
-  <embedded-top-level-sheet>)
-
+(defmethod frame-top-level-sheet-class ((frame basic-embedded-frame) &key)
+  'embedded-top-level-sheet)
 
 ; Embedded frames don't have any decorations
-(defmethod frame-wrapper
-    ((framem <frame-manager>) (frame <basic-embedded-frame>) (sheet (false-or <sheet>)))
- (declare (dylan-results (wrapper (false-or <sheet>))))
+(defmethod frame-wrapper (framem (frame basic-embedded-frame) sheet)
+  (declare (ignore framem frame))
   sheet)

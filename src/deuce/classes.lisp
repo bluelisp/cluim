@@ -5,41 +5,58 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim.deuce)
+
 ;/ Protocol classes
 
-(defclass <bp> (<stream-position>) () (declare (dylan-modifiers abstract))) ; _not_ open!
+(defclass bp () ()) ; _not_ open!
 
-(defclass <line> (<object>) () (declare (dylan-modifiers open abstract)))
+(defclass line () ())
 
-(defclass <interval> (<object>) () (declare (dylan-modifiers open abstract)))
+(defclass interval ()
+  ((start :initarg :start :reader interval-start-bp)
+   (end :initarg :end :reader interval-end-bp)))
 
-(defclass <node> (<interval>) () (declare (dylan-modifiers open abstract)))
+(defclass node (interval) ())
 
-(defclass <source-container> (<object>) () (declare (dylan-modifiers open abstract)))
+(defclass source-container () ())
 
-(defclass <section> (<object>) () (declare (dylan-modifiers open abstract)))
+(defclass section () ())
 
-(defclass <command-table> (<object>) () (declare (dylan-modifiers open abstract)))
+(defclass command-table () ())
 
-(defclass <command-set> (<object>) () (declare (dylan-modifiers open abstract)))
+(defclass command-set () ())
 
-(defclass <mode> (<object>) () (declare (dylan-modifiers open abstract)))
+(defclass mode () ())
 
-(defclass <buffer> (<interval>) () (declare (dylan-modifiers open abstract)))
+(defclass buffer (interval)
+  ((name :initarg :name :initform "Untitled" :accessor buffer-name)
+   (read-only :initarg :read-only :initform nil :accessor buffer-read-only-p)
+   (major-mode :initform nil :reader buffer-major-mode)
+   (minor-modes :initform nil :reader buffer-minor-modes)
+   (container :initarg :container :initform nil :reader buffer-source-container)
+   (nodes :initform nil :reader buffer-nodes)
+   (lines :accessor lines)
+   (parse :initform nil)
+   (tick :initform 0 :reader buffer-modification-tick)
+   (past :initform nil :accessor past)
+   (future :initform nil :accessor future)
+   (saved :initform nil :accessor saved)))
 
-(defclass <window> (<object>) () (declare (dylan-modifiers open abstract)))
+(defclass window () ())
 
-(defclass <editor> (<object>) () (declare (dylan-modifiers open abstract)))
+(defclass editor () ())
 
-(defclass <editor-frame> (<object>) () (declare (dylan-modifiers open abstract)))
+(defclass editor-frame () ())
 
-(defclass <presentation> (<object>) () (declare (dylan-modifiers open abstract)))
+(defclass presentation () ())
 
 
-(defclass <command-error> (<condition>) ((dylan-slot
-  sealed constant slot command-error-window :: <window> ,
-    :required-init-keyword :window) (dylan-slot
-  sealed constant slot command-error-format-string :: false-or (<string>) = nil ,
-    :init-keyword :format-string) (dylan-slot
-  sealed constant slot command-error-format-arguments :: <sequence> = #[] ,
-    :init-keyword :format-arguments)) (declare (dylan-modifiers open abstract primary)))
+(define-condition command-error (error)
+  ((window :initarg :window :reader command-error-window)
+   (format-string :initarg :format-string :initform nil :reader command-error-format-string)
+   (format-arguments :initarg :format-arguments :initform #() :reader command-error-format-arguments))
+  (:report (lambda (condition stream)
+             (apply #'format stream (or (command-error-format-string condition) "Deuce command error")
+                    (coerce (command-error-format-arguments condition) 'list)))))

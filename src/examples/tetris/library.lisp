@@ -5,11 +5,8 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-library tetris
-  use common-dylan
-  use collections
-  use system
-  use io
-  use duim
 
-  export tetris)
+(defpackage #:cluim.tetris
+  (:use #:cl #:cluim)
+  (:shadow #:position)
+  (:export #:game-frame #:main))

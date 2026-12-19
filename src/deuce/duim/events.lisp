@@ -5,353 +5,965 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-;/ Event handling
 
-(define-macro with-command-error-handling
-  (dylan-brace (with-command-error-handling ? : body))
-    => (dylan-brace (block
-           ? body
-         (dylan-exception e :: <command-error>
-           (when (command-error-format-string e)
-             (apply deuce/display-error-message
-                   (command-error-window e)
-                   (command-error-format-string e) (command-error-format-arguments e)))))))
+(in-package #:cluim.editor)
 
-(defmethod handle-event
-    ((sheet <deuce-pane>) (event <button-press-event>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (let ((frame (window-frame sheet))))                ; ~= sheet-frame for <deuce-gadget>
-  (with-editor-state-bound (equal buffer sheet)
-    (when (frame-isearch-direction frame)
-      (finish-incremental-search frame))
-    (let ((pointer (event-pointer event))))
-    (setf (pointer-grabbed? pointer) sheet)                ; grab pointer for auto-scrolling
-    (let ((x (event-x event))))
-    (let ((y (event-y event))))
-    (let ((button (event-button event))))
-    (let ((modifiers (make-deuce-modifiers (event-modifier-state event)))))
-    (multiple-value-bind (presentation bp move-point?) (presentation-at-position sheet x y
-                                 :button button :modifiers modifiers
-                                 :event-type :|press|))
-    (deuce/display-message sheet "")                ; clear the message pane
-    (local (local-method clear-mark-and-move-point ((bp <basic-bp>) degree) (declare (dylan-results))
-            (let ((mode (and buffer (buffer-major-mode buffer)))))
-            (setf (window-goal-x-position sheet)
-              (cond (mode (index->position (bp-line bp) mode sheet (bp-index bp)))
-                 (t 0)))
-            (clear-mark! :window sheet)
-            (move-point! bp :window sheet)
-            (queue-redisplay sheet degree)
-            (redisplay-window sheet)))
-    (with-command-error-handling
-      (dylan-case
-        presentation =>
-          (let ((object (presentation-object presentation))))
-          (let ((type (presentation-type presentation))))
-          (when (and move-point? (not (diagram-line? (bp-line bp))))
-            (clear-mark-and-move-point bp $display-point))
-          (handle-presentation-event sheet object type
-                                    :bp bp :x x :y y
-                                    :button button :modifiers modifiers
-                                    :event-type :|press|)
-        (and bp (gesture-matches? $move-gesture button modifiers)) =>
-          ; Move the point to the selected position
-          (when (not (diagram-line? (bp-line bp)))
-            (clear-mark-and-move-point bp $display-point))
-        (and bp (gesture-matches? $copy-gesture button modifiers)) =>
-          ; Insert the atom under the mouse into the current position
-          (when (not (diagram-line? (bp-line bp)))
-            (multiple-value-bind (sbp ebp) (atom-under-bp bp))
-            (let ((bp (window-point sheet))))
-            (check-read-only bp)
-            (with-change-recording buffer <paste-change-record> :start-bp bp
-              (when (and (and (not (start-of-line? bp))
-                    (not (whitespace-char? (bp-character-before bp))))
-                    (not (equal (list-syntax (bp-character-before bp)) $list-open)))
-                (insert-moving! bp #\Space))
-              (insert-moving! bp (make-interval sbp ebp :in-order? t))
-              (when (and (and (not (end-of-line? bp))
-                    (not (whitespace-char? (bp-character bp))))
-                    (not (equal (list-syntax (bp-character bp)) $list-close)))
-                (insert-moving! bp #\Space)))
-            (clear-mark-and-move-point bp $display-text))
-        otherwise =>
-          nil))
-    (setf (%last-event sheet) event)))
+(defmethod handle-event ((pane editor-pane) (event input-focus-event))
+  (repaint pane)
+  t)
 
-(defmethod handle-event
-    ((sheet <deuce-pane>) (event <double-click-event>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (let ((frame (window-frame sheet))))                ; ~= sheet-frame for <deuce-gadget>
-  (with-editor-state-bound (equal buffer sheet)
-    (when (frame-isearch-direction frame)
-      (finish-incremental-search frame))
-    (let ((pointer (event-pointer event))))
-    (setf (pointer-grabbed? pointer) nil)                ; lose the pointer grab
-    (let ((x (event-x event))))
-    (let ((y (event-y event))))
-    (let ((button (event-button event))))
-    (let ((modifiers (make-deuce-modifiers (event-modifier-state event)))))
-    (deuce/display-message sheet "")                ; clear the message pane
-    (with-command-error-handling
-      (when (gesture-matches? $move-gesture button modifiers)
-        ; Mark the atom under the mouse
-        (multiple-value-bind (presentation bp move-point?) (presentation-at-position sheet x y
-                                     :button button :modifiers modifiers
-                                     :event-type :|double-click|))
-        (ignore move-point?)
-        (when (and (and bp (not presentation)) (not (line-for-display-only? (bp-line bp))))
-          (select-atom-under-bp sheet bp)
-          (let ((mode (and buffer (buffer-major-mode buffer)))))
-          (let ((bp (window-point sheet))))
-          (setf (window-goal-x-position sheet)
-            (cond (mode (index->position (bp-line bp) mode sheet (bp-index bp)))
-               (t 0)))
-          (redisplay-window sheet))))
-    (setf (%last-event sheet) event)))
+(defmethod handle-event :before ((pane editor-pane) (event input-focus-out-event))
+  (when (selecting-with-pointer-p pane)
+    (setf (selecting-with-pointer-p pane) nil)
+    (release-pointer pane)))
 
-(defmethod handle-event
-    ((sheet <deuce-pane>) (event <button-release-event>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (let ((frame (window-frame sheet))))                ; ~= sheet-frame for <deuce-gadget>
-  (with-editor-state-bound (equal buffer sheet)
-    (when (frame-isearch-direction frame)
-      (finish-incremental-search frame))
-    (let ((pointer (event-pointer event))))
-    (setf (pointer-grabbed? pointer) nil)                ; lose the pointer grab
-    (let ((x (event-x event))))
-    (let ((y (event-y event))))
-    (let ((button (event-button event))))
-    (let ((modifiers (make-deuce-modifiers (event-modifier-state event)))))
-    (multiple-value-bind (presentation bp move-point?) (presentation-at-position sheet x y
-                                 :button button :modifiers modifiers
-                                 :event-type :|release|))
-    (ignore move-point?)
-    (with-command-error-handling
-      (cond ((and (instance? (%last-event sheet) <pointer-drag-event>)
-          (gesture-matches? $move-gesture button modifiers))
-        ; Finish marking the selected region.
-        (when (and bp (not (line-for-display-only? (bp-line bp))))
-          (let ((mode (and buffer (buffer-major-mode buffer)))))
-          (setf (window-goal-x-position sheet)
-            (cond (mode (index->position (bp-line bp) mode sheet (bp-index bp)))
-               (t 0)))
-          (move-point! bp :window sheet)
-          (queue-redisplay sheet $display-point)
-          (redisplay-window sheet)))
-      (t
-        (when presentation
-          (let ((object (presentation-object presentation))))
-          (let ((type (presentation-type presentation))))
-          (handle-presentation-event sheet object type
-                                    :bp bp :x x :y y
-                                    :button button :modifiers modifiers
-                                    :event-type :|release|)))))
-    (setf (%last-event sheet) event)))
+(defun move-point-to-pointer (pane event)
+  (let* ((buffer (editor-buffer pane))
+         (row (+ (first-row pane) (floor (- (event-y event) +margin+) (row-height pane))))
+         (column (+ (first-column pane) (/ (- (event-x event) +margin+) (cell-width pane))))
+         (line (buffer-line buffer (max 0 (min row (1- (count-lines buffer)))))))
+    (move-bp! (editor-point pane) line (nearest-index line column))
+    (setf (goal-column pane) nil)))
 
-(defmethod handle-event
-    ((sheet <deuce-pane>) (event <pointer-motion-event>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (with-editor-state-bound sheet
-    (let ((x (event-x event))))
-    (let ((y (event-y event))))
-    (let ((cursor (or (cursor-at-position sheet x y) :|i-beam|))))
-    (setf (sheet-cursor sheet) cursor)
-    (setf (%last-event sheet) event)))
+(defmethod handle-event ((pane editor-pane) (event button-press-event))
+  (case (event-button event)
+    (1
+     (when (sheet-frame pane) (setf (frame-input-focus (sheet-frame pane)) pane))
+     (when (cell-width pane)
+       (finish-editor-isearch pane)
+       (setf (current-paste-request pane) nil)
+       (let ((extend (logtest (event-modifier-state event) +shift-key+)))
+         (if extend (extend-editor-selection pane) (clear-editor-selection pane))
+         (move-point-to-pointer pane event)
+         (extend-editor-selection pane)
+         (setf (selecting-with-pointer-p pane) t)
+         (capture-pointer pane)
+         (refresh-editor pane)))
+     t)
+    ((4 5)
+     (let ((step (if (= (event-button event) 4) -3 3)))
+       (set-editor-scroll-position pane (first-column pane) (+ step (first-row pane))))
+     t)))
 
-(defmethod handle-event
-    ((sheet <deuce-pane>) (event <pointer-drag-event>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (with-editor-state-bound sheet
-    (let ((x (event-x event))))
-    (let ((y (event-y event))))
-    (let ((cursor (or (cursor-at-position sheet x y) :|i-beam|))))
-    (setf (sheet-cursor sheet) cursor)
-    (let ((button (event-button event))))
-    (let ((modifiers (make-deuce-modifiers (event-modifier-state event)))))
-    (with-command-error-handling
-      (when (gesture-matches? $move-gesture button modifiers)
-        ; If the pointer went outside of the window, auto-scroll
-        ;---*** How can we do this without requiring continual moving of the mouse?
-        (multiple-value-bind (left top right bottom) (box-edges (sheet-viewport-region sheet)))
-        (let ((dx (cond ((< x left) (- x left)) ((> x right) (- x right)) (t 0)))))
-        (let ((dy (cond ((< y top) (- y top)) ((> y bottom) (- y bottom)) (t 0)))))
-        (when (or (not (equal dx 0)) (not (equal dy 0)))
-          (cond ((< (abs dx) (abs dy))
-            (let ((n (cond ((< y top) -1) (t 1)))))
-            (scroll-n-lines sheet n :move-point? t))
-          (t
-            (let ((n (cond ((< x left) (- (line-scroll-amount sheet :|horizontal|)))
-                    (t (line-scroll-amount sheet :|horizontal|))))))
-            (multiple-value-bind (sx sy) (scroll-position sheet))
-            (set-scroll-position sheet (max 0 (+ sx n)) sy))))
-        ; Continue marking the selected region
-        (multiple-value-bind (presentation bp move-point?) (presentation-at-position sheet x y
-                                     :button button :modifiers modifiers
-                                     :event-type :|drag|))
-        (ignore move-point?)
-        (when (and (and bp (not presentation)) (not (equal bp (window-point sheet))))
-          ; If no mark, set it now so that we get a region
-          (unless (window-mark sheet)
-            (move-mark! (window-point sheet) :window sheet :volatile? t))
-          ; Move the point to extend the region.  But first, make sure
-          ; point is on a real line, otherwise 'update-caret-position'
-          ; will try to move it!
-          (when (line-for-display-only? (bp-line bp))
-            (setf bp (move-over-lines bp (cond ((< y top) 1) (t -1)))))
-          (move-point! bp :window sheet)
-          (queue-redisplay sheet $display-region)
-          (redisplay-window sheet))))
-    (setf (%last-event sheet) event)))
+(defmethod handle-event ((pane editor-pane) (event pointer-motion-event))
+  (when (and (selecting-with-pointer-p pane) (cell-width pane))
+    (move-point-to-pointer pane event)
+    (refresh-editor pane)
+    t))
 
+(defmethod handle-event ((pane editor-pane) (event button-release-event))
+  (when (and (= (event-button event) 1) (selecting-with-pointer-p pane))
+    (move-point-to-pointer pane event)
+    (setf (selecting-with-pointer-p pane) nil)
+    (release-pointer pane)
+    (unless (editor-selection pane) (clear-editor-selection pane))
+    (refresh-editor pane)
+    t))
 
-(defun modifier-key? (keysym) (declare (dylan-modifiers inline)) (declare (dylan-results (modifier? <boolean>)))
-  (member? keysym (vector :|shift| :|control| :|meta| :|alt| :|super| :|hyper|
-                    :|alt-gr| :|caps-lock| :|num-lock|)))
+(defun move-vertically (pane distance)
+  (let* ((point (editor-point pane))
+         (buffer (editor-buffer pane))
+         (goal (or (goal-column pane) (visual-column point)))
+         (row (+ (line-number (bp-line point)) distance))
+         (line (buffer-line buffer (max 0 (min row (1- (count-lines buffer)))))))
+    (move-bp! point line (nearest-index line goal))
+    (setf (goal-column pane) goal)))
 
-; Handle key press events by calling the appropriate Deuce command
-(defmethod handle-event
-    ((sheet <deuce-pane>) (event <key-press-event>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (let ((frame (window-frame sheet))))                ; ~= sheet-frame for <deuce-gadget>
-  (with-editor-state-bound (equal buffer sheet)
-    (let ((keysym (event-key-name event))))
-    (let ((char (event-character event))))
-    (let ((modifiers (make-deuce-modifiers (event-modifier-state event)))))
-    ; Ignore modifier keys, because they're not ever command bindings
-    (when (or char (and keysym (not (modifier-key? keysym))))
-      (dylan-case
-        (and (and char (alpha-char? char))
-        (not (zero? (logand modifiers deuce/$shift-key)))) =>
-          (setf ; If the shift key is on, make sure the character is upper case
-          char (as-uppercase char))
-        (and char (< (as <integer> char) (as <integer> #\Space))) =>
-          (setf ; If the character is below the printing ISO Latin-1 range, lose it
-          char nil))
-      (setf (frame-command-character frame) char)
-      (setf (frame-command-modifiers frame) modifiers)
-      (with-command-error-handling
-        (when (or (not (frame-isearch-direction frame))
-              (continue-incremental-search frame :keysym keysym))
-          ; Pick up the command table from the command reader state
-          (let ((comtab (frame-command-state frame))))
-          ; Turn off the shift key state for ordinary characters so as
-          ; not to confuse matters during gesture matching
-          (let ((state (cond (char (logand modifiers (lognot deuce/$shift-key)))
-                        (t modifiers)))))
+(defun editor-navigation-key-p (key control)
+  (or (member key '(:home :end :left :right))
+      (and (not control) (member key '(:up :down :page-up :page-down :prior :next)))))
 
-          (let ((gesture (vector (or char keysym) state))))
-          (let ((command (find-command comtab gesture))))
-          (dylan-case
-            (instance? command deuce/<command-table>) =>
-              (setf (funcall ; It's a command prefix (c-X), so change the state
-              frame-command-state frame) command)
-              (let ((modifier (aref $modifier-key-names state))))
-              (deuce/display-message sheet "%s%s-"
-                                    modifier (or char (string-capitalize (as <string> keysym))))
-            (and command (command-enabled? command (sheet-frame sheet))) =>
-              ; We got a real command, execute it
-              (when buffer
-                (let ((mode (and buffer (buffer-major-mode buffer)))))
-                (deuce/execute-command mode frame command)
-                (setf (frame-command-character frame) nil)
-                (setf (frame-command-modifiers frame) 0))
-            otherwise =>
-              (funcall ; No such command, reset all of the state
-              deuce/display-error-message sheet "")
-              (setf (frame-last-command-type frame) nil)
-              (setf (frame-numeric-arg frame) 1)
-              (setf (frame-numeric-arg-state frame) nil)
-              (setf (frame-last-command frame) cancel-command)
-              (setf (frame-command-state frame) (standard-command-table (frame-command-set frame)))))))
-    (setf (%last-event sheet) event)))
+(defun reverse-navigation-key (key)
+  (case key
+    (:left :right) (:right :left) (:home :end) (:end :home)
+    (:up :down) (:down :up)
+    ((:page-up :prior) :page-down) ((:page-down :next) :page-up)
+    (otherwise key)))
 
+(defun navigate-editor (pane key control shift &optional (count 1))
+  (when (zerop count) (return-from navigate-editor nil))
+  (when (minusp count)
+    (setf key (reverse-navigation-key key) count (- count)))
+  (let* ((point (editor-point pane)) (buffer (editor-buffer pane))
+         (selection (editor-selection pane)))
+    (when shift (extend-editor-selection pane))
+    (when (and selection (not shift) (not control) (member key '(:left :right)))
+      (let ((end (if (eq key :left) (interval-start-bp selection) (interval-end-bp selection))))
+        (move-bp! point (bp-line end) (bp-index end)))
+      (decf count))
+    (when (plusp count)
+      (case key
+        (:home
+         (unless control (move-vertically pane (1- count)))
+         (move-bp! point (if control (buffer-line buffer 0) (bp-line point)) 0))
+        (:end
+         (unless control (move-vertically pane (1- count)))
+         (let ((line (if control (bp-line (interval-end-bp buffer)) (bp-line point))))
+           (move-bp! point line (line-length line))))
+        ((:left :right)
+         (funcall (if control #'move-over-words #'move-over-characters)
+                  point (if (eq key :left) (- count) count)))
+        (:up (move-vertically pane (- count)))
+        (:down (move-vertically pane count))
+        ((:page-up :prior) (move-vertically pane (- (* count (visible-rows pane)))))
+        ((:page-down :next) (move-vertically pane (* count (visible-rows pane))))))
+    (unless shift (clear-editor-selection pane))
+    (unless (member key '(:up :down :page-up :page-down :prior :next))
+      (setf (goal-column pane) nil))))
 
-;/ A little bit of streams for you...
+(defun replace-editor-selection (pane text)
+  (unless (buffer-read-only-p (editor-buffer pane))
+    (let* ((point (editor-point pane))
+           (selection (or (editor-selection pane) (make-interval point point)))
+           (end (replace-interval! selection text)))
+      (clear-editor-selection pane)
+      (move-bp! point (bp-line end) (bp-index end))
+      (setf (goal-column pane) nil)
+      end)))
 
-(defmethod read-character
-    ((pane <deuce-pane>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (character <character>)))
-  (let ((character nil)))
-  (loop until character do
-    (let ((event (read-event pane))))
-    (when (instance? event <key-press-event>)
-      (let ((keysym (event-key-name event))))
-      (let ((char (event-character event))))
-      (let ((modifiers (logand (event-modifier-state event)
-                             (logior $shift-key $control-key $meta-key $super-key)))))
-      (when (or char (and keysym (not (modifier-key? keysym))))
-        (when (and (and char (alpha-char? char))
-              (not (zero? (logand modifiers $shift-key))))
-          (setf char (as-uppercase char))
-          (setf modifiers (logand modifiers (lognot $shift-key))))
-        (when (zero? (logand modifiers (logior $meta-key $super-key)))
-          (dylan-case
-            (and char (not (zero? (logand modifiers $control-key)))) =>
-              (let ((code (as <integer> char))))
-              (dylan-case
-                (and (>= code (as <integer> #\a)) (<= code (as <integer> #\z))) =>
-                  (setf char (as <byte-character> (+ (- code (as <integer> #\a)) 1)))
-                (and (>= code (as <integer> #\A)) (<= code (as <integer> #\A))) =>
-                  (setf char (as <byte-character> (+ (- code (as <integer> #\A)) 1)))
-                (equal code (as <integer> #\@)) =>
-                  (setf char (as <byte-character> #o00))
-                (equal code (as <integer> #\[)) =>
-                  (setf char (as <byte-character> #o33))
-                (equal code (as <integer> #\\)) =>
-                  (setf char (as <byte-character> #o34))
-                (equal code (as <integer> #\])) =>
-                  (setf char (as <byte-character> #o35))
-                (equal code (as <integer> #\^)) =>
-                  (setf char (as <byte-character> #o36))
-                (equal code (as <integer> #\_)) =>
-                  (setf char (as <byte-character> #o37)))
-            (and (and (not char) (eq keysym :|tab|)) (equal modifiers 0)) =>
-              (setf char #\Tab)
-            (and (and (not char) (eq keysym :|return|)) (equal modifiers 0)) =>
-              (setf char #\Return)
-            (and (and (not char) (eq keysym :|return|)) (equal modifiers $shift-key)) =>
-              (setf char #\Newline)
-            (and (and (not char) (eq keysym :|newline|)) (equal modifiers 0)) =>
-              (setf char #\Newline))
-          (setf character char)))))
-  character)
+(defun editor-undo (pane redo)
+  (unless (buffer-read-only-p (editor-buffer pane))
+    (let* ((buffer (editor-buffer pane))
+           (end (if redo (redo! buffer) (undo! buffer))))
+      (when end
+        (clear-editor-selection pane)
+        (when (typep end 'bp)
+          (move-bp! (editor-point pane) (bp-line end) (bp-index end)))
+        (setf (goal-column pane) nil)
+        end))))
 
-(defmethod read-gesture
-    ((pane <deuce-pane>)) (declare (dylan-modifiers sealed)) (declare (dylan-results keysym char modifiers))
-  (let ((gesture? nil)))
-  (multiple-value-bind (keysym char modifiers) (values nil nil nil))
-  (loop until gesture? do
-    (let ((event (read-event pane))))
-    (when (instance? event <key-press-event>)
-      (setf keysym (event-key-name event))
-      (setf char (event-character event))
-      (setf modifiers (logand (event-modifier-state event)
-                          (logior $shift-key $control-key $meta-key $super-key)))
-      (when (or char (and keysym (not (modifier-key? keysym))))
-        (when (and (and char (alpha-char? char))
-              (not (zero? (logand modifiers $shift-key))))
-          (setf ; If the shift key is on, make sure the character is upper case
-          char (as-uppercase char))
-          (setf modifiers (logand modifiers (lognot $shift-key))))
-        (setf gesture? t))))
-  (values keysym char (make-deuce-modifiers modifiers)))
+(defun copy-editor-selection (pane &key cut merge reverse)
+  (let ((selection (or (editor-selection pane)
+                       (when (and (not cut) (editor-copy-line-p pane))
+                         (let* ((line (bp-line (editor-point pane))) (next (line-next line)))
+                           (make-interval (line-start line) (if next (line-start next) (line-end line))))))))
+    (when (and selection (or (not cut) (not (buffer-read-only-p (editor-buffer pane)))))
+      (let ((text (interval-text selection)))
+        (when cut (replace-editor-selection pane ""))
+        (add-to-kill-ring (editor-kill-history pane) text :merge merge :reverse reverse)
+        (let ((clipboard-text (yank-from-kill-ring (editor-kill-history pane))))
+          (setf (local-clipboard-text pane) clipboard-text)
+          (when (editor-use-clipboard-p pane)
+            (with-clipboard (clipboard pane)
+              (when clipboard (add-clipboard-data clipboard clipboard-text)))))
+        text))))
 
+;/ Deletion
 
-(funcall ;/ DUIM -> Deuce conversions
+(defun delete-adjacent (pane motion count &key kill merge)
+  (unless (buffer-read-only-p (editor-buffer pane))
+    (unless (editor-selection pane)
+      (let* ((point (editor-point pane))
+             (other (funcall motion (copy-bp point :moving nil) count)))
+        (when other (set-editor-selection pane point other))))
+    (when (editor-selection pane)
+      (if kill
+          (copy-editor-selection pane :cut t :merge merge :reverse (minusp count))
+          (replace-editor-selection pane "")))))
 
-assert (and (and (eq $control-key (* deuce/$control-key 2))
-       (eq $meta-key (* deuce/$meta-key 2)))
-       (eq $super-key (* deuce/$super-key 2)))
-       "Deuce and DUIM modifier key constants inconsistent")
+(defun paste-editor-clipboard (pane)
+  (let* ((buffer (editor-buffer pane)) (frame (sheet-frame pane))
+         (point (editor-point pane)) (mapped (and frame (frame-mapped-p frame)))
+         (request (list nil)))
+    (unless (buffer-read-only-p buffer)
+      (setf (current-paste-request pane) request)
+      (flet ((insert-text (success text)
+               (when (eq request (current-paste-request pane))
+                 (setf (current-paste-request pane) nil)
+                 (when (and success (eq buffer (editor-buffer pane))
+                            (eq point (editor-point pane))
+                            (or (not mapped) (frame-mapped-p frame)))
+                   (let ((text (cluim.deuce::decode-buffer-file text)))
+                     (when (replace-editor-selection pane text)
+                       (record-keyboard-macro-item (editor-keyboard-macro pane)
+                                                   :insert-text (list text))))
+                   (refresh-editor pane)))))
+        (if (and (editor-use-clipboard-p pane) (port pane))
+            (request-clipboard-text pane #'insert-text)
+            (insert-text (not (null (local-clipboard-text pane))) (local-clipboard-text pane)))))))
 
-(assert (and (and (eq $left-button deuce/$left-button)
-       (eq $middle-button deuce/$middle-button))
-       (eq $right-button deuce/$right-button))
-       "Deuce and DUIM mouse button constants inconsistent")
+(defun editor-key-name (event)
+  (let ((key (event-key-name event)))
+    (case key
+      (:back-space :backspace)
+      ((:enter :kp-enter) :return)
+      (otherwise
+       (if (and (symbolp key) (= (length (symbol-name key)) 9)
+                (string= "CAPITAL-" (symbol-name key) :end2 8))
+           (find-symbol (subseq (symbol-name key) 8) :keyword)
+           key)))))
 
-(defun make-deuce-modifiers
-    ((modifier-state <integer>)) (declare (dylan-results (modifiers <integer>)))
-  ; Shift the DUIM modifier state to get a Deuce modifier state,
-  ; then set in the shift key if necessary
-  (let ((modifiers (ash (logand modifier-state
-                             (logior $control-key $meta-key $super-key))
-                      -1))))
-  (when (not (equal (logand modifier-state $shift-key) 0))
-    (setf modifiers (logior modifiers deuce/$shift-key)))
-  (setf ; we gratuitously ignore Hyper, AltGr, CapsLock
-  modifiers (logand modifiers #xf))
-  modifiers)
+(defun editor-key-gesture (key state)
+  (append (when (logtest state +control-key+) (list :control))
+          (when (logtest state +alt-key+) (list :alt))
+          ;; X11 reports the shifted keysym for punctuation.
+          (when (and (logtest state +shift-key+)
+                     (not (and (symbolp key) (= (length (symbol-name key)) 1)
+                               (not (alphanumericp (char (symbol-name key) 0))))))
+            (list :shift))
+          (list key)))
+
+(defparameter *default-editor-gesture-bindings*
+  '(((:f7) . :start-macro) ((:f8) . :finish-macro) ((:f9) . :replay-macro)
+    ((:control :f7) . :standard-bindings) ((:control :f8) . :emacs-bindings)
+    ((:control :f9) . :windows-bindings) ((:control :alt :s) . :isearch-forward)
+    ((:control :alt :r) . :isearch-backward) ((:control :alt :d) . :browse-definitions)
+    ((:control :alt :t) . :open-shell) ((:control :alt :m) . :compose-mail)
+    ((:control :alt :e) . :send-mail) ((:control :g) . :cancel)))
+
+(defun editor-gesture-binding (pane gesture prefix)
+  (let ((set (editor-command-set pane)) (mode (buffer-major-mode (editor-buffer pane))))
+    (or (mode-command-binding mode set gesture prefix)
+        (command-set-binding set gesture prefix)
+        (and (null prefix) (cdr (assoc gesture *default-editor-gesture-bindings* :test #'equal))))))
+
+(defun read-editor-binding (pane key state prefix)
+  (let ((gesture (editor-key-gesture key (if (eq prefix :meta-prefix) (logior state +alt-key+) state))))
+    (editor-gesture-binding pane gesture (unless (eq prefix :meta-prefix) prefix))))
+
+(defun editor-command-description (command)
+  (case command
+    (:right "Move point one character forward.")
+    (:left "Move point one character backward.")
+    (:save-file "Save the current buffer.")
+    (:start-definition "Move point to the start of the current definition.")
+    (:send-and-close-mail "Send the current draft and close it after delivery succeeds.")
+    (:quoted-insert "Insert the next key as a literal character.")
+    (:describe-key "Show the command for the next key or key sequence.")
+    (otherwise (string-capitalize (substitute #\Space #\- (symbol-name command))))))
+
+(defun finish-editor-isearch (pane &key cancel)
+  (let ((search (editor-incremental-search pane)) (anchor (editor-search-anchor pane)))
+    (when search
+      (when cancel
+        (let ((origin (incremental-search-origin search)))
+          (if anchor
+              (progn
+                (set-editor-selection pane anchor origin)
+                (setf (editor-mark-active-p pane) (editor-search-mark-active-p pane)))
+              (progn
+                (clear-editor-selection pane)
+                (move-bp! (editor-point pane) (bp-line origin) (bp-index origin))))))
+      (let ((query (finish-incremental-search search)))
+        (when (and (not cancel) (plusp (length query)))
+          (setf (editor-last-search pane) query)))
+      (when anchor (kill-bp! anchor))
+      (setf (editor-search-anchor pane) nil
+            (editor-incremental-search pane) nil
+            (editor-search-quote-p pane) nil))))
+
+(defun start-editor-isearch (pane direction)
+  (let ((anchor (selection-anchor pane)))
+    (setf (editor-search-anchor pane) (when anchor (copy-bp anchor :moving t))
+          (editor-search-mark-active-p pane) (editor-mark-active-p pane)
+          (editor-incremental-search pane)
+          (start-incremental-search (editor-point pane) direction (editor-last-search pane) (editor-wrap-search-p pane)))))
+
+(defun show-editor-isearch (pane)
+  (let ((search (editor-incremental-search pane)))
+    (when search
+      (let* ((entry (isearch-current search))
+             (query (isearch-entry-query entry)))
+        (editor-feedback pane (format nil "~:[~;Failing ~]~:[~;Wrapped ~]I-search~:[~; backward~]: ~A"
+                                      (isearch-entry-failed entry) (isearch-entry-wrapped entry)
+                                      (eq (isearch-entry-direction entry) :backward) query))))))
+
+(defun preview-isearch (pane search entry)
+  (let ((start (isearch-entry-match entry)) (buffer (editor-buffer pane)))
+    (cond ((and start (not (isearch-entry-failed entry)))
+           (let ((a (char-index->bp buffer start))
+                 (b (char-index->bp buffer (+ start (length (isearch-entry-query entry))))))
+             (if (eq (isearch-entry-direction entry) :backward)
+                 (set-editor-selection pane b a)
+                 (set-editor-selection pane a b))))
+          ((not start)
+           (clear-editor-selection pane)
+           (let ((origin (incremental-search-origin search)))
+             (move-bp! (editor-point pane) (bp-line origin) (bp-index origin)))))))
+
+(defun handle-isearch-key (pane key text state)
+  (let* ((search (editor-incremental-search pane))
+         (control (logtest state +control-key+))
+         (modified (logtest state +bucky-keys+))
+         (entry
+           (cond ((editor-search-quote-p pane)
+                  (setf (editor-search-quote-p pane) nil)
+                  (let ((quoted (editor-literal-character key text state)))
+                    (and quoted (continue-incremental-search search :text (string quoted)))))
+                 ((and control (eq key :q))
+                  (setf (editor-search-quote-p pane) t)
+                  nil)
+                 ((eq key :escape)
+                  (finish-editor-isearch pane :cancel t)
+                  nil)
+                 ((and control (eq key :g))
+                  (if (isearch-entry-failed (isearch-current search))
+                      (isearch-recover search)
+                      (progn (finish-editor-isearch pane :cancel t) nil)))
+                 ((and control (member key '(:s :r)))
+                  (continue-incremental-search search :direction (if (eq key :s) :forward :backward)))
+                 ((and control (eq key :w))
+                  (let* ((entry (isearch-current search))
+                         (reverse (eq (isearch-entry-direction entry) :backward))
+                         (start (editor-point pane))
+                         (end (or (and (zerop (length (isearch-entry-query entry))) (editor-search-anchor pane))
+                                  (move-over-words (copy-bp start :moving nil) (if reverse -1 1)))))
+                    (continue-incremental-search search :text (interval-text (make-interval start end))
+                                                       :prepend reverse)))
+                 ((and control (eq key :y))
+                  (let ((killed (yank-from-kill-ring (editor-kill-history pane))))
+                    (and killed (continue-incremental-search search :text killed))))
+                 ((eq key :backspace) (isearch-backspace search))
+                 ((eq key :return) (finish-editor-isearch pane) nil)
+                 ((and (not modified) (graphic-editor-text-p text))
+                  (continue-incremental-search search :text text))
+                 ((member key '(:control-l :control-r :shift-l :shift-r :alt-l :alt-r))
+                  nil)
+                 (t
+                  (finish-editor-isearch pane)
+                  (return-from handle-isearch-key nil)))))
+    (when entry (preview-isearch pane search entry))
+    t))
+
+(defun graphic-editor-text-p (text)
+  (and (stringp text) (plusp (length text)) (every #'graphic-char-p text)))
+
+(defun editor-point-motion (pane function count)
+  (let ((point (editor-point pane)))
+    (unless (editor-mark-active-p pane) (clear-editor-selection pane))
+    (funcall function point count)
+    (setf (goal-column pane) nil)))
+
+(defun editor-line-edit (pane command previous count)
+  (let* ((point (editor-point pane)) (line (bp-line point))
+         (end (line-end line)))
+    (ecase command
+      (:kill-line
+       (when count (setf end (move-over-lines (copy-bp point :moving nil) count)))
+       (unless count
+         (when (bp= (forward-over point '(#\Space #\Tab)
+                                 :interval (make-interval point end)) end)
+           (increment-bp! end)))
+       (set-editor-selection pane point end)
+       (copy-editor-selection pane :cut t :merge (eq previous :kill-line)
+                                     :reverse (and count (minusp count))))
+      (:open-line (replace-editor-selection pane (string #\Newline))
+                  (decrement-bp! point))
+      (:split-line
+       (let ((indentation (visual-column point)) (original (copy-bp point :moving nil)))
+         (clear-editor-selection pane)
+         (insert! point (format nil "~%~A" (make-string indentation :initial-element #\Space)))
+         (move-editor-point-to pane original)))
+      (:join-lines
+       (let ((previous-line (line-previous line)))
+         (when previous-line
+           (let* ((start (line-end previous-line))
+                  (end (forward-over (line-start line) '(#\Space #\Tab)
+                                     :interval (make-interval (line-start line) (line-end line))))
+                  (apart (and (alphanumericp (bp-character-before start))
+                              (alphanumericp (bp-character end)))))
+             (set-editor-selection pane start end)
+             (replace-editor-selection pane (if apart " " ""))))))
+      (:transpose-characters
+       (let* ((old (bp-index point))
+              (index (min old (1- (line-length line)))))
+         (when (plusp index)
+           (let ((text (line-contents line)))
+             (set-editor-selection pane (make-bp line (1- index)) (make-bp line (1+ index)))
+             (replace-editor-selection pane (coerce (list (char text index) (char text (1- index)))
+                                                    'string)))))))))
+
+(defun editor-case-edit (pane command)
+  (let* ((point (editor-point pane))
+         (word (member command '(:uppercase-word :lowercase-word :capitalize-word)))
+         (end (when word (move-over-words (copy-bp point :moving nil) 1)))
+         (selection (if word (make-interval point end) (editor-selection pane))))
+    (when selection
+      (let* ((text (interval-text selection))
+             (new (case command
+                    ((:uppercase-region :uppercase-word) (string-upcase text))
+                    ((:lowercase-region :lowercase-word) (string-downcase text))
+                    (:capitalize-word (string-capitalize text)))))
+        (when word (set-editor-selection pane point end))
+        (replace-editor-selection pane new)))))
+
+;/ Character insertion
+
+(defun editor-insert-text (pane text)
+  (when (and (member (find-mode 'overwrite-mode) (buffer-minor-modes (editor-buffer pane))) (not (editor-selection pane))
+             (not (buffer-read-only-p (editor-buffer pane))) (not (find #\Newline text)))
+    (let* ((point (editor-point pane)) (line (bp-line point))
+           (end (min (line-length line) (+ (bp-index point) (length text)))))
+      (set-editor-selection pane point (make-bp line end))))
+  (replace-editor-selection pane text))
+
+(defun editor-yank (pane next previous)
+  (let ((buffer (editor-buffer pane)))
+    (unless (buffer-read-only-p buffer)
+      (let ((record (editor-last-yank pane)) (history (editor-kill-history pane)))
+        (when next
+          (unless (and record (member previous '(:yank :yank-next))
+                       (= (third record) (buffer-modification-tick buffer)))
+            (error "Yank some text before cycling the kill ring.")))
+        (multiple-value-bind (text index)
+            (if next (next-kill-ring-element history (fourth record))
+                (values (yank-from-kill-ring history) 0))
+          (cond (text
+                 (when next
+                   (set-editor-selection pane (char-index->bp buffer (first record))
+                                         (char-index->bp buffer (second record))))
+                 (let* ((start (bp->char-index (if (editor-selection pane)
+                                                  (interval-start-bp (editor-selection pane))
+                                                  (editor-point pane))))
+                        (end (replace-editor-selection pane text)))
+                   (setf (editor-last-yank pane)
+                         (list start (bp->char-index end) (buffer-modification-tick buffer) index))))
+                (next (setf (pending-editor-feedback pane) "No other kill ring entry"))
+                (t (paste-editor-clipboard pane))))))))
+
+(defun editor-delete-whitespace (pane)
+  (unless (buffer-read-only-p (editor-buffer pane))
+    (let* ((point (editor-point pane)) (line (bp-line point))
+           (text (line-contents line)) (index (bp-index point)))
+      (flet ((horizontal-space-p (char) (find char '(#\Space #\Tab))))
+        (let ((start (position-if-not #'horizontal-space-p text :end index :from-end t))
+              (end (position-if-not #'horizontal-space-p text :start index)))
+          (set-editor-selection pane
+                                (make-bp line (if start (1+ start) 0))
+                                (make-bp line (or end (line-length line))))
+          (replace-editor-selection pane ""))))))
+
+(defun editor-transpose-constituents (pane motion)
+  (let* ((point (editor-point pane))
+         (right-end (funcall motion (copy-bp point :moving nil) 1))
+         (right-start (funcall motion (copy-bp right-end :moving nil) -1))
+         (left-start (funcall motion (copy-bp right-start :moving nil) -1))
+         (left-end (funcall motion (copy-bp left-start :moving nil) 1)))
+    (when (and (bp< left-start left-end) (not (bp< right-start left-end))
+               (bp< right-start right-end))
+      (let ((left (interval-text (make-interval left-start left-end)))
+            (middle (interval-text (make-interval left-end right-start)))
+            (right (interval-text (make-interval right-start right-end))))
+        (set-editor-selection pane left-start right-end)
+        (replace-editor-selection pane (concatenate 'string right middle left))))))
+
+(defun editor-transpose-lines (pane)
+  (let* ((right (bp-line (editor-point pane)))
+         (left (line-previous right)))
+    (unless left (error "There is no previous line."))
+    (let ((text (format nil "~A~%~A" (line-contents right) (line-contents left))))
+      (set-editor-selection pane (line-start left) (line-end right))
+      (replace-editor-selection pane text))))
+
+(defun editor-comment-region (pane comment-p)
+  (let* ((point (editor-point pane))
+         (selection (or (editor-selection pane)
+                        (make-interval (line-start (bp-line point)) (line-end (bp-line point))))))
+    (comment-region! selection :comment comment-p)
+    (clear-editor-selection pane)))
+
+;/ Registers and reading the next key
+
+(defgeneric editor-register-bank (frame pane))
+(defmethod editor-register-bank (frame (pane editor-pane))
+  (declare (ignore frame))
+  (pane-registers pane))
+
+(defgeneric visit-editor-register-point (frame pane point))
+(defmethod visit-editor-register-point (frame (pane editor-pane) point)
+  (declare (ignore frame))
+  (unless (eq (editor-buffer pane) (bp-buffer point))
+    (error "The register points to another buffer."))
+  (clear-editor-selection pane)
+  (move-bp! (editor-point pane) (bp-line point) (bp-index point)))
+
+(defun perform-register-command (pane command name &optional append)
+  (let* ((frame (sheet-frame pane)) (registers (editor-register-bank frame pane)))
+    (ecase command
+      (:save-point (save-point-in-register registers name (editor-point pane)))
+      (:restore-point (visit-editor-register-point frame pane (restore-point-from-register registers name)))
+      (:save-register-text
+       (let ((selection (editor-selection pane)))
+         (save-string-in-register registers name (if selection (interval-text selection) "")
+                                  :append append)))
+      (:insert-register-text
+       (replace-editor-selection pane (string-from-register registers name))))))
+
+(defun editor-literal-character (key text &optional (state 0))
+  (let* ((control (logtest state +control-key+))
+         (character (case key
+                      (:return #\Newline)
+                      (:tab #\Tab)
+                      (:backspace #\Backspace)
+                      (:escape (code-char 27))
+                      (otherwise
+                       (cond ((and text (= (length text) 1)) (char text 0))
+                             ((and control (symbolp key) (= (length (symbol-name key)) 1))
+                              (char (symbol-name key) 0)))))))
+    (when (and character (not (logtest state +alt-key+)))
+      (if control
+          (let ((code (char-code (char-upcase character))))
+            (cond ((<= (char-code #\@) code (char-code #\_)) (code-char (logand code #x1f)))
+                  ((char= character #\?) (code-char 127))
+                  (t character)))
+          character))))
+
+(defun read-next-editor-key (pane key text state)
+  (destructuring-bind (command . argument) (shiftf (editor-key-reader pane) nil)
+    (let ((character (editor-literal-character key text state)))
+      (cond ((and (not (eq command :quoted-insert)) (eq key :g) (logtest state +control-key+))
+             (perform-editor-command pane :cancel))
+            ((eq command :describe-key)
+             (let ((binding (read-editor-binding pane key state argument)))
+               (if (member binding '(:control-x :control-c :meta-prefix :help-prefix))
+                   (setf (editor-key-reader pane) (cons :describe-key binding)
+                         (pending-editor-feedback pane) "Press the next key in the sequence")
+                   (setf (pending-editor-feedback pane)
+                         (if binding (editor-command-description binding) "No binding for that key."))))
+             t)
+            ((eq command :quoted-insert)
+             (unless character (error "That key does not represent a character."))
+             (perform-editor-command pane :insert-text (repeat-editor-text (string character) (or argument 1))))
+            (t
+             ;; Record the resolved register name with the command.
+             (unless (and character (graphic-char-p character))
+               (error "The register must be named by a printable character."))
+             (perform-editor-command pane command character argument))))))
+
+(defun repeat-editor-text (text count)
+  (unless (plusp count) (error "The insertion count must be positive."))
+  (if (= count 1)
+      text
+      (let* ((length (length text))
+             (result (make-string (* length count))))
+        (dotimes (index count result)
+          (replace result text :start1 (* index length))))))
+
+(defun queue-editor-key-read (pane command argument)
+  (setf (editor-key-reader pane) (cons command argument)
+        (pending-editor-feedback pane)
+        (ecase command
+          (:quoted-insert "Insert character")
+          (:describe-key "Press a key to describe its command")
+          (:save-point "Save point in register")
+          (:restore-point "Restore point from register")
+          (:save-register-text "Save region in register")
+          (:insert-register-text "Insert text from register")))
+  t)
+
+(defun move-editor-point-to (pane target)
+  (clear-editor-selection pane)
+  (setf (goal-column pane) nil)
+  (move-bp! (editor-point pane) (bp-line target) (bp-index target)))
+
+(defun push-editor-mark (pane point)
+  (push (copy-bp point :moving t) (editor-mark-stack pane))
+  (let ((tail (nthcdr 39 (editor-mark-stack pane))))
+    (when tail
+      (mapc #'kill-bp! (rest tail))
+      (setf (rest tail) nil))))
+
+(defun navigate-editor-boundary (pane command)
+  (let* ((point (editor-point pane)) (buffer (editor-buffer pane))
+         (target
+           (ecase command
+             (:start-section
+              (let* ((node (bp-node point))
+                     (section (or node buffer))
+                     (previous (and node (bp= point (interval-start-bp node)) (node-previous node))))
+                (interval-start-bp (or previous section))))
+             (:end-section (interval-end-bp (or (bp-node point) buffer)))
+             ((:start-definition :end-definition)
+              (source-definition-boundary point (eq command :end-definition)))
+             ((:start-page :end-page)
+              (let* ((text (buffer-text buffer)) (forward (eq command :end-page))
+                     (offset (bp->char-index point))
+                     (break (if forward (position #\Page text :start offset)
+                                (position #\Page text :end offset :from-end t))))
+                (char-index->bp buffer (if break (+ break (if forward 1 0))
+                                           (if forward (length text) 0))))))))
+    (unless (bp= point target)
+      (push-editor-mark pane point)
+      (move-editor-point-to pane target))))
+
+(defun editor-mark-command (pane command count)
+  (let ((point (editor-point pane)) (buffer (editor-buffer pane)))
+    (case command
+      (:mark
+       (clear-editor-selection pane)
+       (case count
+         ((nil)
+          (push-editor-mark pane point)
+          (extend-editor-selection pane)
+          (setf (editor-mark-active-p pane) t))
+         ((4 16)
+          (let ((saved (pop (editor-mark-stack pane))))
+            (unless saved (error "The point stack is empty."))
+            (when (= count 4) (move-editor-point-to pane saved))
+            (kill-bp! saved)))))
+      (:exchange-point-stack
+       (let ((saved (pop (editor-mark-stack pane))))
+         (unless saved (error "The point stack is empty."))
+         (push-editor-mark pane point)
+         (move-editor-point-to pane saved)
+         (kill-bp! saved)))
+      (:swap-point-mark
+       (let ((anchor (or (selection-anchor pane) (first (editor-mark-stack pane)))))
+         (when anchor (set-editor-selection pane point (copy-bp anchor :moving nil)))))
+      ((:mark-to-start :mark-to-end)
+       (set-editor-selection pane (if (eq command :mark-to-start) (interval-start-bp buffer)
+                                      (interval-end-bp buffer)) point))
+      (:mark-atom (multiple-value-call #'set-editor-selection pane (atom-under-bp point)))
+      (:mark-word
+       (let* ((interval (or (bp-node point) buffer))
+              (start (if (and (bp< (interval-start-bp interval) point)
+                              (= (word-syntax (bp-character-before point) buffer) +word-alphabetic+))
+                         (move-over-words (copy-bp point :moving nil) -1 :interval interval)
+                         (forward-over point '(#\Space #\Tab #\Page) :interval interval)))
+              (end (move-over-words (copy-bp start :moving nil) 1 :interval interval)))
+         (set-editor-selection pane start end)))
+      (otherwise
+       (let* ((motion (ecase command
+                        (:mark-next-word #'move-over-words)
+                        (:mark-next-atom #'move-over-atoms)
+                        (:mark-next-expression #'move-over-expressions)))
+              (end (funcall motion (copy-bp point :moving nil) (or count 1))))
+         (set-editor-selection pane end point))))))
+
+(defun editor-indent-region (pane command count)
+  (let* ((selection (editor-selection pane)) (point (editor-point pane))
+         (line (line-number (bp-line point))) (column (bp-index point))
+         (interval (case command
+                     (:indent-expression (make-interval point (move-over-expressions (copy-bp point :moving nil) 1)))
+                     (otherwise selection))))
+    (cond (interval
+           (case command
+             (:indent-rigidly (indent-rigidly! interval (or count 1)))
+             (:unindent-rigidly (indent-rigidly! interval (- (or count 1))))
+             (otherwise (indent-region! interval)))
+           (let ((destination (buffer-line (editor-buffer pane) line)))
+             (move-editor-point-to pane (make-bp destination (min column (line-length destination))))))
+          ((member command '(:indent-rigidly :unindent-rigidly))
+           (error "Select the lines to indent."))
+          (t (indent-line! point)))))
+
+(defgeneric perform-frame-editor-command (frame pane command))
+(defmethod perform-frame-editor-command (frame (pane editor-pane) command)
+  (declare (ignore frame command))
+  nil)
+
+(defun trim-editor-shell-transcript (pane)
+  (let* ((buffer (editor-buffer pane)) (selection (editor-selection pane)))
+    (unless (and (typep buffer 'shell-buffer) selection)
+      (error "Select the shell transcript to trim."))
+    (multiple-value-bind (point text) (trim-shell-output-history buffer selection)
+      (if point
+          (progn
+            (clear-editor-selection pane)
+            (add-to-kill-ring (editor-kill-history pane) text)
+            (setf (local-clipboard-text pane) text)
+            (with-clipboard (clipboard pane)
+              (when clipboard (add-clipboard-data clipboard text)))
+            (move-bp! (editor-point pane) (bp-line point) (bp-index point)))
+          (copy-editor-selection pane :cut t)))))
+
+(defun perform-editor-command (pane command &rest arguments)
+  (when (and (sheet-frame pane) (not (editor-command-enabled-p pane command)))
+    (setf (pending-editor-feedback pane) "That editor command is disabled.")
+    (return-from perform-editor-command t))
+  (let ((macro (editor-keyboard-macro pane)) (buffer (editor-buffer pane))
+        (previous (shiftf (editor-last-command pane) command)))
+    (case command
+      (:start-macro
+       (start-keyboard-macro macro)
+       (setf (pending-editor-feedback pane) "Defining keyboard macro…")
+       (return-from perform-editor-command t))
+      (:finish-macro
+       (finish-keyboard-macro macro)
+       (setf (pending-editor-feedback pane) "Keyboard macro defined")
+       (return-from perform-editor-command t))
+      (:replay-macro
+       (replay-keyboard-macro macro
+                              (lambda (command &rest arguments)
+                                (apply #'perform-editor-command pane command arguments))
+                              :count (or (first arguments) 1))
+       (return-from perform-editor-command t))
+      (:paste
+       (paste-editor-clipboard pane)
+       (return-from perform-editor-command t))
+      (:describe-key (queue-editor-key-read pane command nil))
+      (:help-options
+       (setf (pending-editor-feedback pane) "Press C-h b for all bindings or C-h k to describe a key."))
+      (:cancel
+       (setf (pending-editor-argument pane) nil (editor-key-reader pane) nil)
+       (clear-editor-selection pane)
+       (abort-keyboard-macro-definition macro)
+       (return-from perform-editor-command t))
+      (:search-key (unless (apply #'handle-isearch-key pane arguments)
+                     (return-from perform-editor-command nil)))
+      (:isearch-forward (start-editor-isearch pane :forward))
+      (:isearch-backward (start-editor-isearch pane :backward))
+      (:navigate (apply #'navigate-editor pane arguments))
+      (:switch-recent-buffer (switch-recent-editor-buffer (sheet-frame pane) (or (first arguments) 2)))
+      ((:page-up :page-down)
+       (let ((count (first arguments)))
+         (navigate-editor pane (if count (if (eq command :page-up) :up :down) command)
+                          nil (editor-mark-active-p pane) (or count 1))))
+      ((:left :right :up :down :home :end :start-buffer :end-buffer)
+       (navigate-editor pane
+                        (case command (:start-buffer :home) (:end-buffer :end) (t command))
+                        (member command '(:start-buffer :end-buffer)) (editor-mark-active-p pane)
+                        (or (first arguments) 1)))
+      ((:forward-word :backward-word)
+       (editor-point-motion pane #'move-over-words (* (or (first arguments) 1) (if (eq command :forward-word) 1 -1))))
+      ((:forward-list :backward-list :forward-expression :backward-expression)
+       (editor-point-motion pane (if (member command '(:forward-list :backward-list)) #'move-over-lists #'move-over-expressions)
+                            (* (or (first arguments) 1) (if (member command '(:forward-list :forward-expression)) 1 -1))))
+      ((:up-list :down-list :up-expression :down-expression)
+       (let* ((motion (if (member command '(:up-list :down-list)) #'move-up-or-down-lists #'move-up-or-down-expressions))
+              (count (* (or (first arguments) 1) (if (member command '(:down-list :down-expression)) 1 -1))))
+         (editor-point-motion pane
+                              (lambda (point count)
+                                (or (funcall motion point count :fixup (> (abs count) 1))
+                                    (error "No further expression in this direction.")))
+                              count)))
+      ((:mark :exchange-point-stack :swap-point-mark :mark-to-start :mark-to-end :mark-atom :mark-word
+        :mark-next-word :mark-next-atom :mark-next-expression)
+       (editor-mark-command pane command (first arguments)))
+      ((:start-section :end-section :start-definition :end-definition :start-page :end-page)
+       (navigate-editor-boundary pane command))
+      (:select-all (set-editor-selection pane (interval-start-bp buffer) (interval-end-bp buffer)))
+      (:copy (copy-editor-selection pane))
+      (:cut (copy-editor-selection pane :cut t))
+      (:trim-shell-transcript (trim-editor-shell-transcript pane))
+      ((:undo :redo)
+       (let ((count (or (first arguments) 1)))
+         (dotimes (index (abs count))
+           (unless (editor-undo pane (if (minusp count) (eq command :undo) (eq command :redo)))
+             (return)))))
+      ((:save-point :restore-point :save-register-text :insert-register-text)
+       (apply #'perform-register-command pane command arguments))
+      (:insert-text (editor-insert-text pane (first arguments)))
+      (:yank (editor-yank pane nil previous))
+      (:yank-next (editor-yank pane t previous))
+      (:delete-whitespace (editor-delete-whitespace pane))
+      (:comment (editor-comment-region pane t))
+      (:uncomment (editor-comment-region pane nil))
+      (:insert-comment
+       (let* ((line (bp-line (editor-point pane)))
+              (column (unless (zerop (line-length line)) (or (first arguments) 40)))
+              (end (do-insert-comment (buffer-major-mode buffer) line :column column)))
+         (when end (move-editor-point-to pane end))))
+      (:close-construct
+       (let* ((point (editor-point pane))
+              (end (insert-closing-construct! (buffer-major-mode buffer) point)))
+         (move-bp! point (bp-line end) (bp-index end))))
+      (:toggle-overwrite
+       (let ((mode (find-mode 'overwrite-mode)))
+         (setf (pending-editor-feedback pane)
+               (if (member mode (buffer-minor-modes buffer))
+                   (progn (exit-mode buffer mode) "Insert mode")
+                   (progn (enter-mode buffer mode) "Overwrite mode")))))
+      (:toggle-read-only
+       (let ((selection (editor-selection pane)))
+         (if selection
+             (setf (interval-read-only-p selection) (not (interval-read-only-p selection)))
+             (setf (buffer-read-only-p buffer) (not (buffer-read-only-p buffer))))))
+      (:mark-unmodified (mark-buffer-saved buffer))
+      (:resection-buffer
+       (setf (pending-editor-feedback pane)
+             (if (resection-buffer buffer) "Source sections updated" "Source sections already current")))
+      (:sort-lines (sort-interval-lines! (or (editor-selection pane) buffer))
+                   (clear-editor-selection pane))
+      ((:indent-region :indent-expression :indent-rigidly :unindent-rigidly)
+       (editor-indent-region pane command (first arguments)))
+      ((:transpose-words :transpose-expressions :transpose-lists)
+       (unless (buffer-read-only-p buffer)
+         (editor-transpose-constituents pane (ecase command (:transpose-words #'move-over-words)
+                                                            (:transpose-lists #'move-over-lists)
+                                                            (:transpose-expressions #'move-over-expressions)))))
+      (:transpose-lines
+       (unless (buffer-read-only-p buffer) (editor-transpose-lines pane)))
+      (:newline (replace-editor-selection pane (string #\Newline)))
+      (:insert-tab (replace-editor-selection pane
+                                             (repeat-editor-text (string #\Tab) (or (first arguments) 1))))
+      (:indent-newline (when (replace-editor-selection pane (string #\Newline))
+                         (indent-line! (editor-point pane))))
+      (:indent
+       (unless (buffer-read-only-p buffer)
+         (if (and (typep (buffer-major-mode buffer) 'language-mode) (not (editor-selection pane)))
+             (indent-line! (editor-point pane))
+             (replace-editor-selection pane (string #\Tab)))))
+      ((:delete :rubout :delete-word :rubout-word :delete-list :rubout-list :delete-expression :rubout-expression)
+       (let ((count (* (or (first arguments) 1)
+                       (if (member command '(:rubout :rubout-word :rubout-list :rubout-expression)) -1 1)))
+             (kill (not (member command '(:delete :rubout)))))
+         (unless (zerop count)
+           (delete-adjacent pane (case command
+                                   ((:delete-word :rubout-word) #'move-over-words)
+                                   ((:delete-list :rubout-list) #'move-over-lists)
+                                   ((:delete-expression :rubout-expression) #'move-over-expressions)
+                                   (otherwise #'move-over-characters))
+                            count :kill kill
+                            :merge (member previous '(:delete-word :rubout-word :delete-list :rubout-list
+                                                      :delete-expression :rubout-expression :kill-line))))))
+      ((:kill-line :open-line :split-line :join-lines :transpose-characters)
+       (unless (buffer-read-only-p buffer) (editor-line-edit pane command previous (first arguments))))
+      ((:uppercase-region :lowercase-region :uppercase-word :lowercase-word :capitalize-word)
+       (unless (buffer-read-only-p buffer) (editor-case-edit pane command)))
+      (:recenter
+       (let* ((count (first arguments))
+              (rows (visible-rows pane))
+              (offset (cond ((null count) (floor rows 2))
+                            ((minusp count) (+ rows count))
+                            (t (1- count)))))
+         (setf (first-row pane) (max 0 (- (line-number (bp-line (editor-point pane)))
+                                         (max 0 (min offset (1- rows)))))
+               (first-column pane) 0)))
+      (:redisplay
+       (when (and (buffer-source-container buffer) (not (buffer-read-only-p buffer)))
+         (resection-buffer buffer))
+       (repaint pane))
+      (:show-position
+       (let* ((point (editor-point pane)) (row (1+ (bp->line-index point)))
+              (lines (count-lines buffer)) (char (bp-character point)))
+         (setf (pending-editor-feedback pane)
+               (format nil "Line ~D of ~D (~D%), column ~D, character U+~4,'0X"
+                       row lines (floor (* 100 row) lines) (1+ (bp-index point)) (char-code char)))))
+      ((:go-to-character :go-to-line)
+       (if arguments
+           (let* ((target (first arguments))
+                  (position (and (plusp target)
+                                 (if (eq command :go-to-line) (line-index->bp buffer (1- target))
+                                     (ignore-errors (char-index->bp buffer (1- target)))))))
+             (unless position (error "That position is outside the buffer."))
+             (move-editor-point-to pane position))
+           (return-from perform-editor-command (perform-frame-editor-command (sheet-frame pane) pane command))))
+      (otherwise
+       (return-from perform-editor-command (perform-frame-editor-command (sheet-frame pane) pane command))))
+    (record-keyboard-macro-item macro command arguments)
+    t))
+
+(defun editor-argument-key (pane command key text state prefix)
+  (let* ((argument (pending-editor-argument pane))
+         (char (cond ((and (stringp text) (= (length text) 1)) (char text 0))
+                     ((and (symbolp key) (= (length (symbol-name key)) 1))
+                      (char (symbol-name key) 0))))
+         (input (case command
+                  (:universal-argument :universal)
+                  (:numeric-negative :negative)
+                  (:numeric-digit (digit-char-p (char (symbol-name key) 0)))
+                  (otherwise
+                   (when (and (null command) (null prefix) (not (logtest state +bucky-keys+))
+                              (numeric-argument-from-typing-p argument) char)
+                     (if (char= char #\-) :negative (digit-char-p char)))))))
+    (when input
+      (setf argument (accumulate-numeric-argument (or argument (make-numeric-argument)) input)
+            (pending-editor-argument pane) argument
+            (pending-editor-feedback pane) (format nil "~D-" (numeric-argument-value argument)))
+      t)))
+
+(defun dispatch-editor-key-command (pane command &rest arguments)
+  (let* ((argument (shiftf (pending-editor-argument pane) nil))
+         (count (and argument (numeric-argument-value argument))))
+    (case command
+      (:mark
+       (cond ((null argument) (perform-editor-command pane command))
+             ((eq :universal (numeric-argument-state argument)) (perform-editor-command pane command count))
+             (t t)))
+      (:quoted-insert
+       (let ((character (numeric-argument-character argument)))
+         (if character
+             (perform-editor-command pane :insert-text (string character))
+             (queue-editor-key-read pane command count))))
+      ((:save-point :restore-point :save-register-text :insert-register-text)
+       (queue-editor-key-read pane command (not (null argument))))
+      (:comment (perform-editor-command pane (if argument :uncomment :comment)))
+      (:switch-buffer
+       (perform-editor-command pane (if argument :new-scratch-buffer :switch-buffer)))
+      (:insert-text
+       (perform-editor-command pane command (repeat-editor-text (first arguments) (or count 1))))
+      (:newline
+       (if count
+           (perform-editor-command pane :insert-text (repeat-editor-text (string #\Newline) count))
+           (perform-editor-command pane command)))
+      ((:navigate :left :right :home :end :up :down :page-up :page-down :start-buffer :end-buffer
+        :forward-word :backward-word :forward-expression :backward-expression
+        :forward-list :backward-list :up-list :down-list :delete-list :rubout-list
+        :switch-recent-buffer
+        :up-expression :down-expression :delete :rubout :delete-word :rubout-word
+        :undo :redo :replay-macro :kill-line :insert-tab :mark-next-word :mark-next-atom :mark-next-expression
+        :indent-rigidly :unindent-rigidly :insert-comment :recenter :go-to-line :go-to-character :delete-expression :rubout-expression)
+       (apply #'perform-editor-command pane command (append arguments (when count (list count)))))
+      (otherwise
+       (apply #'perform-editor-command pane command arguments)))))
+
+(defun edit-key (pane key text state)
+  (when (member key '(:control-l :control-r :shift-l :shift-r :alt-l :alt-r
+                      :meta-l :meta-r :super-l :super-r :caps-lock))
+    (return-from edit-key nil))
+  (when (editor-key-reader pane)
+    (return-from edit-key (read-next-editor-key pane key text state)))
+  (when (editor-incremental-search pane)
+    (when (perform-editor-command pane :search-key key text state) (return-from edit-key t)))
+  (let* ((prefix (shiftf (editor-command-prefix pane) nil))
+         (gesture (editor-key-gesture key (if (eq prefix :meta-prefix) (logior state +alt-key+) state)))
+         (command (editor-gesture-binding pane gesture (unless (eq prefix :meta-prefix) prefix))))
+    (cond
+      ((editor-argument-key pane command key text state prefix) t)
+      ((member command '(:control-x :control-c :meta-prefix :help-prefix))
+       (setf (editor-command-prefix pane) command)
+       (when (eq command :help-prefix)
+         (setf (pending-editor-feedback pane) "Help keys: b lists bindings, k describes a key"))
+       t)
+      ((member command '(:standard-bindings :emacs-bindings :windows-bindings))
+       (let ((name (ecase command (:standard-bindings :standard) (:emacs-bindings :emacs)
+                           (:windows-bindings :windows))))
+         (setf (editor-command-set pane) name
+               (pending-editor-feedback pane) (format nil "~A bindings" (string-capitalize name))))
+       t)
+      (command (dispatch-editor-key-command pane command))
+      (prefix
+       (setf (pending-editor-argument pane) nil)
+       (when (and (logtest state +control-key+) (eq key :g))
+         (perform-editor-command pane :cancel))
+       t)
+      ((and (typep (editor-buffer pane) 'shell-buffer)
+            (member gesture '((:alt :up) (:alt :down) (:control :alt :c) (:control :alt :w)) :test #'equal))
+       (perform-editor-command pane
+                               (case key (:up :previous-input) (:down :next-input)
+                                     (:c :shell-interrupt) (:w :trim-shell-transcript))))
+      ((and (typep (editor-buffer pane) 'shell-buffer) (eq key :return)
+            (logtest state +shift-key+))
+       (perform-editor-command pane :newline))
+      ((logtest state +alt-key+) nil)
+      ((editor-navigation-key-p key (logtest state +control-key+))
+       (dispatch-editor-key-command pane :navigate key (logtest state +control-key+)
+                               (or (logtest state +shift-key+) (editor-mark-active-p pane))))
+      ((logtest state +control-key+) nil)
+      ((eq key :backspace) (dispatch-editor-key-command pane :rubout))
+      ((eq key :delete) (dispatch-editor-key-command pane :delete))
+      ((eq key :return)
+       (unless (perform-frame-editor-command (sheet-frame pane) pane
+                                             (if (typep (editor-buffer pane) 'shell-buffer)
+                                                 :accept-buffer-line :submit-buffer))
+         (dispatch-editor-key-command pane :newline))
+       t)
+      ((and (eq key :tab) (not (logtest state +shift-key+)))
+       (dispatch-editor-key-command pane :indent))
+      ((graphic-editor-text-p text) (dispatch-editor-key-command pane :insert-text text)))))
+
+(defmethod handle-event ((pane editor-pane) (event key-press-event))
+  (setf (current-paste-request pane) nil)
+  (let ((message nil))
+    (when (handler-case
+              (execute-mode-command (buffer-major-mode (editor-buffer pane))
+                                    (editor-buffer pane) #'edit-key
+                                    pane (editor-key-name event) (event-text event)
+                                    (event-modifier-state event))
+            (error (condition) (setf message (princ-to-string condition)) t))
+      (let ((frame (sheet-frame pane)))
+        (when (and frame (null (frame-input-focus frame))) (setf (frame-input-focus frame) pane)))
+      (refresh-editor pane)
+      (when message (editor-feedback pane message))
+      t)))

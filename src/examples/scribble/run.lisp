@@ -5,17 +5,16 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim.scribble)
+
 ;/ Run the Scribble application as a top-level application
 
-(defmethod scribble
-    (&key container container-region)
- (declare (dylan-results (frame <scribble-frame>)))
-  (let ((frame (make <scribble-frame>
-           :container container
-           :container-region container-region
-           :title "Scribble"))))
-  (funcall ;--- Do we need any other initializations?
-  start-frame frame)
-  frame)
+(defun scribble (&key container container-region port)
+  (let ((frame (make-instance 'scribble-frame :title "Scribble"
+                              :container container :container-region container-region)))
+    ;--- Do we need any other initializations?
+    (if port (start-frame frame :port port) (start-frame frame))
+    frame))
 
-(scribble)
+;; ASDF loads the definitions. The launcher calls SCRIBBLE explicitly.

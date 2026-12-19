@@ -5,63 +5,107 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+(in-package #:cluim)
+
 ;/ Event queues
 
 ; Event queues encapsulate both a queue and a notification that serves to
 ; synchronize multiple threads
-(defclass <event-queue> (<object>) ((dylan-slot
-  sealed constant slot %deque :: <object-deque> = make (<object-deque>)) (dylan-slot
-  sealed constant slot %non-empty :: <notification> = make (<notification> , :lock make (<lock>)))) (declare (dylan-modifiers sealed)))
 
-(define-domain make sealed singleton (<event-queue>))
-(define-domain initialize sealed <event-queue>)
+(defclass event-queue ()
+  ((head :initform nil) (tail :initform nil) (waiters :initform nil)
+   (lock :reader event-queue-lock :initform
+         #+sb-thread (sb-thread:make-mutex :name "Event queue")
+         #+ccl (ccl:make-lock "Event queue")
+         #-(or sb-thread ccl) nil)))
 
+(export (quote (event-queue event-queue-push event-queue-push-last event-queue-pop
+                event-queue-pop-no-hang event-queue-top event-queue-wait event-queue-empty-p
+                event-queue-clear)))
 
-(defmethod event-queue-push
-    ((queue <event-queue>) (event <event>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (with-lock (associated-lock (%non-empty queue))
-    (when (empty? (%deque queue))
-      (funcall ; If there are any threads waiting for something to go into
-      ; the event queue, wake them up now
-      release-all (%non-empty queue)))
-    (push (%deque queue) event)))
+(defmacro with-event-queue-locked ((queue) &body body)
+  #+sb-thread `(sb-thread:with-mutex ((event-queue-lock ,queue)) ,@body)
+  #+ccl `(ccl:with-lock-grabbed ((event-queue-lock ,queue)) ,@body)
+  #-(or sb-thread ccl) `(progn ,@body))
 
-(defmethod event-queue-push-last
-    ((queue <event-queue>) (event <event>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (with-lock (associated-lock (%non-empty queue))
-    (when (empty? (%deque queue))
-      (release-all (%non-empty queue)))
-    (push-last (%deque queue) event)))
+(defun insert-queue-event (queue event last-p)
+  (with-event-queue-locked (queue)
+    (with-slots (head tail waiters) queue
+      (cond ((null head)
+             (setf head (list event) tail head)
+             ; If there are any threads waiting for something to go into
+             ; the event queue, wake them up now
+             (dolist (waiter waiters)
+               #+sb-thread (sb-thread:signal-semaphore waiter)
+               #+ccl (ccl:signal-semaphore waiter))
+             (setf waiters nil))
+            (last-p (setf (cdr tail) (list event) tail (cdr tail)))
+            (t (push event head)))))
+  (values))
 
-(defmethod event-queue-pop
-    ((queue <event-queue>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (event <event>)))
-  (with-lock (associated-lock (%non-empty queue))
-    ; Block until there's something to pop
-    (loop while (empty? (%deque queue)) do
-      (wait-for (%non-empty queue)))
-    (pop (%deque queue))))
+(defmethod event-queue-push ((queue event-queue) event)
+  (insert-queue-event queue event nil))
 
-(defmethod event-queue-top
-    ((queue <event-queue>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (event <event>)))
-  (with-lock (associated-lock (%non-empty queue))
-    (loop while (empty? (%deque queue)) do
-      (wait-for (%non-empty queue)))
-    (aref (%deque queue) 0)))
+(defmethod event-queue-push-last ((queue event-queue) event)
+  (insert-queue-event queue event t))
 
-(defmethod event-queue-wait
-    ((queue <event-queue>) &key timeout) (declare (dylan-modifiers sealed)) (declare (dylan-results (timed-out? <boolean>)))
-  (with-lock (associated-lock (%non-empty queue))
-    (loop while (empty? (%deque queue)) do
-      (wait-for (%non-empty queue) :timeout timeout))
-    (funcall ; If the queue is empty, we must have timed out
-    empty? (%deque queue))))
+(defun event-deadline (timeout)
+  (when timeout
+    (check-type timeout (real 0 *))
+    (+ (get-internal-real-time) (ceiling (* timeout internal-time-units-per-second)))))
 
-(defmethod event-queue-empty?
-    ((queue <event-queue>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
-  (funcall ; Don't bother locking
-  empty? (%deque queue)))
+(defun event-time-remaining (deadline)
+  (when deadline
+    (/ (max 0 (- deadline (get-internal-real-time))) internal-time-units-per-second)))
 
-(defmethod event-queue-clear ((queue <event-queue>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (with-lock (associated-lock (%non-empty queue))
-    (setf (size (%deque queue)) 0)))
+(defun first-queue-event (queue remove-p timeout)
+  ;; Register under the same lock as the empty check. A private semaphore
+  ;; retains a wakeup even if the producer runs before we start waiting.
+  (let ((deadline (event-deadline timeout)))
+    (with-slots (head tail waiters) queue
+      (loop
+        (let (waiter remaining)
+          (unwind-protect
+               (progn
+                 (with-event-queue-locked (queue)
+                   (when head
+                     (return (values (if remove-p
+                                         (prog1 (pop head) (unless head (setf tail nil)))
+                                         (car head))
+                                     nil)))
+                   (setf remaining (event-time-remaining deadline))
+                   (when (eql remaining 0) (return (values nil t)))
+                   (setf waiter #+sb-thread (sb-thread:make-semaphore)
+                                #+ccl (ccl:make-semaphore)
+                                #-(or sb-thread ccl) (error "No event producer available."))
+                   (push waiter waiters))
+                 #+sb-thread (sb-thread:wait-on-semaphore waiter :timeout remaining)
+                 #+ccl (if remaining (ccl:timed-wait-on-semaphore waiter remaining)
+                           (ccl:wait-on-semaphore waiter)))
+            (when waiter
+              (with-event-queue-locked (queue)
+                (setf waiters (delete waiter waiters))))))))))
 
+(defmethod event-queue-pop ((queue event-queue))
+  ; Block until there's something to pop
+  (values (first-queue-event queue t nil)))
+
+(defmethod event-queue-pop-no-hang ((queue event-queue))
+  (values (first-queue-event queue t 0)))
+
+(defmethod event-queue-top ((queue event-queue))
+  (values (first-queue-event queue nil nil)))
+
+(defmethod event-queue-wait ((queue event-queue) &key timeout)
+  ; If the queue is empty, we must have timed out
+  (nth-value 1 (first-queue-event queue nil timeout)))
+
+(defmethod event-queue-empty-p ((queue event-queue))
+  ; Don't bother locking
+  ;; CL locks anyway for cross-thread visibility.
+  (with-event-queue-locked (queue) (with-slots (head) queue (null head))))
+
+(defmethod event-queue-clear ((queue event-queue))
+  (with-event-queue-locked (queue)
+    (with-slots (head tail) queue (setf head nil tail nil)))
+  (values))

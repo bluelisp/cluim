@@ -5,81 +5,48 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim.interface-builder)
+
 ;/ Name generator
 
-(defclass <name-generator> (<object>) ((dylan-slot
-  slot %table :: <table> = make (<table>)) (dylan-slot
-  slot name-separator :: <character> = #\- ,
-    :init-keyword :name-separator)))
+(defclass name-generator ()
+  ((table :initform (make-hash-table :test #'equalp) :reader name-table)
+   (separator :initarg :name-separator :initform #\- :reader name-separator)))
 
-(defmethod make-nth-name
-    ((generator <name-generator>) (name <string>) (number <integer>))
- (declare (dylan-results (nth-name <string>)))
-  (let ((separator (name-separator generator))))
-  (format-to-string "%s%s%d"
-                   name
-                   separator
-                   number))
+(defun make-nth-name (generator name number)
+  (format nil "~A~C~D" name (name-separator generator) number))
 
-(defmethod generate-next-name
-    ((generator <name-generator>) (name <string>)
-     &key remove-number?)
- (declare (dylan-results (next-name <string>)))
-  (let ((root-name (cond (remove-number?
-        (split-name-and-number name (name-separator generator)))
-      (t
-        name)))))
-  (let ((number (+ (last-generated-number generator name) 1))))
-  (use-nth-name generator root-name number)
-  (make-nth-name generator root-name number))
+(defgeneric generate-next-name (object name &key remove-number-p))
 
-(defmethod last-generated-number
-    ((generator <name-generator>) (name <string>))
- (declare (dylan-results (number (false-or <integer>))))
-  (let ((key (as <symbol> name))))
-  (element (%table generator) key :default 0))
+(defmethod generate-next-name ((generator name-generator) name &key remove-number-p)
+  (let* ((root (if remove-number-p (split-name-and-number name (name-separator generator)) name))
+         (number (1+ (last-generated-number generator root))))
+    (use-nth-name generator root number)
+    (make-nth-name generator root number)))
 
-(defmethod use-nth-name
-    ((generator <name-generator>) (name <string>) (number <integer>))
- (declare (dylan-results))
-  (let ((key (as <symbol> name))))
-  (let ((table (%table generator))))
-  (let ((old-number (element table key :default nil))))
-  (cond ((or (not old-number) (> number old-number))
-    (setf (aref table key) number))))
+(defun last-generated-number (generator name)
+  (gethash name (name-table generator) 0))
 
-(defmethod free-nth-name
-    ((generator <name-generator>) (name <string>) (number <integer>))
- (declare (dylan-results))
-  (let ((key (as <symbol> name))))
-  (let ((table (%table generator))))
-  (let ((old-number (element table key :default nil))))
-  (cond ((and old-number (equal number old-number))
-    (setf (aref table key) (- number 1)))))
+(defun use-nth-name (generator name number)
+  (when (> number (last-generated-number generator name))
+    (setf (gethash name (name-table generator)) number)))
 
-(defmethod use-name
-    ((generator <name-generator>) (name <string>)) (declare (dylan-results))
-  (let ((separator (name-separator generator))))
-  (multiple-value-bind (key number) (split-name-and-number name separator))
-  (use-nth-name generator key number))
+(defun free-nth-name (generator name number)
+  (when (= number (last-generated-number generator name))
+    (setf (gethash name (name-table generator)) (1- number))))
 
-(defmethod free-name
-    ((generator <name-generator>) (name <string>)) (declare (dylan-results))
-  (let ((separator (name-separator generator))))
-  (multiple-value-bind (key number) (split-name-and-number name separator))
-  (free-nth-name generator key number))
+(defun use-name (generator name)
+  (multiple-value-bind (key number) (split-name-and-number name (name-separator generator))
+    (when number (use-nth-name generator key number))))
 
-(defmethod split-name-and-number
-    ((name <string>) (separator <character>))
- (declare (dylan-results (key <string>) (number (false-or <integer>))))
-  (let ((last-separator-position (block return
-        (loop for i from size (name) - 1 to 0 do
-          (cond ((equal (aref name i) separator)
-            (return i))))))))
-  (let ((number (cond ((< last-separator-position (- (size name) 1))
-         (copy-sequence name :start last-separator-position))))))
-  (cond (number
-    (values (copy-sequence name :end last-separator-position)
-           (as <integer> number)))
-  (t
-    (values name nil))))
+(defun free-name (generator name)
+  (multiple-value-bind (key number) (split-name-and-number name (name-separator generator))
+    (when number (free-nth-name generator key number))))
+
+(defun split-name-and-number (name separator)
+  (let* ((split (position separator name :from-end t))
+         (number (when split (parse-integer name :start (1+ split) :junk-allowed t))))
+    (if (and number (every #'digit-char-p (subseq name (1+ split))))
+        (values (subseq name 0 split) number)
+        (values name nil))))

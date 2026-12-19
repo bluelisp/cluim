@@ -5,36 +5,45 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim.examples)
+
 ;/ Smooth graphics
 
-(defclass <graphics-area> (<simple-pane>) ((dylan-slot
-  slot %pixmap = nil)))
+(defclass graphics-area (drawing-pane)
+  ((%pixmap :initform nil :accessor %pixmap)))
 
-(defmethod graphics-area-pixmap ((sheet <graphics-area>))
-  (or (%pixmap sheet)
-    (setf (%pixmap sheet)
-         (with-sheet-medium (equal medium sheet)
-           (make-pixmap medium 200 200)))))
+(defmethod graphics-area-pixmap ((sheet graphics-area))
+  (%pixmap sheet))
 
-(defmethod handle-repaint
-    ((sheet <graphics-area>) (medium <medium>) (region <region>))
- (declare (dylan-results))
-  (with-double-buffering medium :pixmap (graphics-area-pixmap sheet)
-    (test-repaint medium region)))
+(defmethod handle-repaint ((sheet graphics-area) (medium medium) (region region))
+  (let ((pixmap (or (%pixmap sheet)
+                    (setf (%pixmap sheet) (make-pixmap medium 200 200)))))
+    (with-double-buffering (buffer medium :pixmap pixmap :width 200 :height 200)
+      (test-repaint buffer region)))
+  (values))
 
-(defmethod test-repaint ((medium <medium>) (region <region>))
+(defmethod paint-sheet ((sheet graphics-area) (medium medium) region)
+  (handle-repaint sheet medium region))
+
+(defmethod cluim::do-note-sheet-detached :before ((sheet graphics-area))
+  (when (%pixmap sheet)
+    (destroy-pixmap (%pixmap sheet))
+    (setf (%pixmap sheet) nil)))
+
+(defmethod test-repaint ((medium medium) (region region))
   (clear-box* medium region)
   (loop for i from 0 below 150 do
     (clear-box medium i i (+ i 50) (+ i 50))
     (draw-rectangle medium i i (+ i 50) (+ i 50))))
 
-(define-frame <smooth-graphics-frame> <simple-frame>
-  pane (graphics-area frame)
-    (make <graphics-area> :width 300 :height 300)
-  pane (main-layout frame)
-    (vertically
-      (graphics-area frame))
-  (layout frame) (main-layout frame))
+(define-frame smooth-graphics-frame (simple-frame)
+  (:pane (graphics-area frame)
+    (make-instance 'graphics-area :width 300 :height 300))
+  (:pane (main-layout frame)
+    (vertically ()
+      (graphics-area frame)))
+  (:layout (frame) (main-layout frame)))
 
-(install-example <smooth-graphics-frame> "Smooth Graphics")
+(install-example 'smooth-graphics-frame "Smooth Graphics")
 

@@ -7,95 +7,162 @@
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
 ;/ Region class-based graphics
 
-(defgeneric draw-design
-    ((drawable <drawable>) (design <region>)) (declare (dylan-modifiers open))) (=> record)
+(in-package #:cluim)
+
+(defgeneric draw-design (drawable design)
+  (:documentation "Draw DESIGN on a medium or a sheet undergoing painting.
+Composite fills sample pixel centers. An unbounded design needs a painting sheet."))
+
+;; A sheet has a medium only during painting. Keep the association local
+;; to this call, including when a display function paints another sheet.
+(defvar *painting-media* nil)
+
+(defmethod paint-sheet :around ((sheet sheet) (medium medium) region)
+  (declare (ignore region))
+  (let ((*painting-media* (acons sheet medium *painting-media*)))
+    (call-next-method)))
+
+(defun painting-medium (sheet)
+  (or (cdr (assoc sheet *painting-media*))
+      (error "No active drawing medium for ~S." sheet)))
+
+(defmethod draw-design ((sheet sheet) (region region))
+  (draw-design (painting-medium sheet) region))
 
 
 ;/ Easy cases
 
 (defmethod draw-design
-    ((sheet <sheet>) (region <everywhere>)) (declare (dylan-modifiers sealed)) (declare (dylan-results record))
+    ((sheet sheet) (region everywhere))
   ; Just fill with the foreground color
-  (multiple-value-bind (left top right bottom) (box-edges (sheet-region sheet)))
-  (with-drawing-options sheet :brush $foreground
-    (draw-rectangle sheet left top right bottom :filled? t)))
+  (multiple-value-bind (left top right bottom) (box-edges (sheet-region sheet))
+    (let ((medium (painting-medium sheet)))
+      (with-drawing-options (medium :brush +foreground+)
+        (draw-rectangle medium left top right bottom :filled t)))))
 
 (defmethod draw-design
-    ((medium <medium>) (region <everywhere>)) (declare (dylan-modifiers sealed)) (declare (dylan-results record))
-  (let ((sheet (medium-sheet medium))))
-  (multiple-value-bind (left top right bottom) (box-edges (sheet-region sheet)))
-  (with-drawing-options medium :brush $foreground
-    (draw-rectangle medium left top right bottom :filled? t)))
+    ((medium medium) (region everywhere))
+  (let ((sheet (car (rassoc medium *painting-media*))))
+    (unless sheet (error "Drawing everywhere requires a bounded sheet."))
+    (draw-design sheet region)))
 
 (defmethod draw-design
-    ((drawable <drawable>) (region <nowhere>)) (declare (dylan-modifiers sealed)) (declare (dylan-results record))
+    ((drawable sheet) (region nowhere))
+  nil)
+
+(defmethod draw-design
+    ((drawable medium) (region nowhere))
   nil)
 
 
 ;/ Composite regions
 
 (defmethod draw-design
-    ((drawable <drawable>) (region <region-union>)) (declare (dylan-modifiers sealed)) (declare (dylan-results record))
-  (do-regions (lambda (region) (draw-design region drawable))
-             region))
+    ((drawable medium) (region region-union))
+  (do-regions (lambda (region) (draw-design drawable region))
+              region))
+
+;; Use the region predicates rather than treating an intersection or a
+;; difference as a union of its operands. Restrict work to the overlapping
+;; bounds, especially when the operands are far apart.
+(defun design-bounds (region)
+  (typecase region
+    (everywhere nil)
+    (nowhere '(0 0 0 0))
+    (region-difference (design-bounds (elt (region-set-regions region) 0)))
+    (region-intersection
+     (let (bounds)
+       (do-regions
+        (lambda (part)
+          (let ((box (design-bounds part)))
+            (when box
+              (setf bounds
+                    (if bounds
+                        (list (max (first bounds) (first box))
+                              (max (second bounds) (second box))
+                              (min (third bounds) (third box))
+                              (min (fourth bounds) (fourth box)))
+                        box)))))
+        region)
+       bounds))
+    (t (multiple-value-list (box-edges region)))))
+
+(defun draw-boolean-design (medium region)
+  (destructuring-bind (left top right bottom)
+      (or (design-bounds region)
+          (let ((sheet (car (rassoc medium *painting-media*))))
+            (unless sheet (error "Drawing an unbounded region requires a bounded sheet."))
+            (multiple-value-list (box-edges (sheet-region sheet)))))
+    (when (< left right)
+      (loop for row from top below bottom for y = (+ row 1/2) do
+        (let (start)
+          (loop for x from left to right do
+            (cond ((and (< x right) (region-contains-position-p region (+ x 1/2) y))
+                   (unless start (setf start x)))
+                  (start
+                   (draw-rectangle medium start row x (1+ row) :filled t)
+                   (setf start nil)))))))))
 
 (defmethod draw-design
-    ((drawable <drawable>) (region <region-intersection>)) (declare (dylan-modifiers sealed)) (declare (dylan-results record))
+    ((drawable medium) (region region-intersection))
   ;---*** Should draw the intersection, but I dunno how to do that in general
-)
+  (draw-boolean-design drawable region))
 
 (defmethod draw-design
-    ((drawable <drawable>) (region <region-difference>)) (declare (dylan-modifiers sealed)) (declare (dylan-results record))
+    ((drawable medium) (region region-difference))
   ;---*** Should draw the difference, but I dunno how to do that in general
-)
+  (draw-boolean-design drawable region))
 
 
 ;/ Simple figures
 
-(defmethod draw-design
-    ((drawable <drawable>) (point <standard-point>)) (declare (dylan-modifiers sealed)) (declare (dylan-results record))
-  (multiple-value-bind (x y) (point-position point))
-  (draw-point drawable x y))
+(defmethod draw-design ((m medium) (r point))
+  (multiple-value-bind (x y) (point-position r)
+    (draw-rectangle m x y (1+ x) (1+ y) :filled t)))
+
+(defmethod draw-design ((m medium) (r line))
+  (multiple-value-call #'draw-line m (line-start-position r) (line-end-position r)))
+
+(defmethod draw-design ((m medium) (r rectangle))
+  (multiple-value-call #'draw-rectangle m (rectangle-edges r) :filled t))
+
+(defmethod draw-design ((m medium) (r bounding-box))
+  (multiple-value-call #'draw-rectangle m (box-edges r) :filled t))
+
+;; DRAW-POLYGON strokes only. Fill spans between pairs of scanline crossings.
+(defmethod draw-design ((m medium) (r polygon))
+  (unless (region-empty-p r)
+    (loop for row from (box-top r) below (box-bottom r) for y = (+ row 1/2) do
+      (let (cuts)
+        (do-polygon-segments
+         (lambda (x1 y1 x2 y2)
+           (when (not (eq (< y y1) (< y y2)))
+             (push (+ x1 (/ (* (- x2 x1) (- y y1)) (- y2 y1))) cuts))) r)
+        (loop for (left right) on (sort cuts #'<) by #'cddr
+              for l = (ceiling (- left 1/2)) for u = (ceiling (- right 1/2))
+              when (< l u) do (draw-rectangle m l row u (1+ row) :filled t))))))
+
+(defmethod draw-design ((m medium) (r polyline))
+  (unless (region-empty-p r) (draw-polygon m (polygon-coordinates r) :closed (polyline-closed-p r))))
+
+;; Approximate the conic with the same polygon primitives on every medium.
+(defun draw-conic (m r filled)
+  (unless (region-empty-p r)
+    (let* ((span (arc-sweep r)) (start (or (ellipse-start-angle r) 0d0))
+           (scale (reduce #'+ (multiple-value-list (ellipse-radii r)) :key #'abs))
+           (steps (max 4 (ceiling (* span (sqrt scale)))))
+           (coords (make-array 0 :adjustable t :fill-pointer 0)))
+      (flet ((add (x y) (vector-push-extend x coords) (vector-push-extend y coords)))
+        (when (and filled (< span (* 2 pi)))
+          (multiple-value-call #'add (ellipse-center-position r)))
+        (loop for i from 0 to steps do
+          (multiple-value-call #'add (conic-position r (+ start (* span (/ i steps)))))))
+      (draw-design m (if filled (make-polygon coords) (make-polyline coords))))))
 
 (defmethod draw-design
-    ((drawable <drawable>) (line <standard-line>)) (declare (dylan-modifiers sealed)) (declare (dylan-results record))
-  (multiple-value-bind (x1 y1) (line-start-position line))
-  (multiple-value-bind (x2 y2) (line-end-position line))
-  (draw-line drawable x1 y1 x2 y2))
+    ((drawable medium) (ellipse ellipse))
+  (draw-conic drawable ellipse t))
 
 (defmethod draw-design
-    ((drawable <drawable>) (rectangle <standard-rectangle>)) (declare (dylan-modifiers sealed)) (declare (dylan-results record))
-  (multiple-value-bind (x1 y1 x2 y2) (rectangle-edges rectangle))
-  (draw-rectangle drawable x1 y1 x2 y2 :filled? t))
-
-(defmethod draw-design
-    ((drawable <drawable>) (polygon <standard-polygon>)) (declare (dylan-modifiers sealed)) (declare (dylan-results record))
-  (let ((coords (polygon-coordinates polygon))))
-  (draw-polygon drawable coords :closed? t :filled? t))
-
-(defmethod draw-design
-    ((drawable <drawable>) (polyline <standard-polyline>)) (declare (dylan-modifiers sealed)) (declare (dylan-results record))
-  (let ((coords (polygon-coordinates polyline))))
-  (draw-polygon drawable coords :closed? nil :filled? nil))
-
-(defmethod draw-design
-    ((drawable <drawable>) (ellipse <standard-ellipse>)) (declare (dylan-modifiers sealed)) (declare (dylan-results record))
-  (multiple-value-bind (center-x center-y) (ellipse-center-position ellipse))
-  (multiple-value-bind (radius-1-dx radius-1-dy radius-2-dx radius-2-dy) (ellipse-radii ellipse))
-  (draw-ellipse drawable
-               center-x center-y
-               radius-1-dx radius-1-dy radius-2-dx radius-2-dy
-               :start-angle (ellipse-start-angle ellipse)
-               :end-angle (ellipse-end-angle ellipse)
-               :filled? t))
-
-(defmethod draw-design
-    ((drawable <drawable>) (arc <standard-elliptical-arc>)) (declare (dylan-modifiers sealed)) (declare (dylan-results record))
-  (multiple-value-bind (center-x center-y) (ellipse-center-position arc))
-  (multiple-value-bind (radius-1-dx radius-1-dy radius-2-dx radius-2-dy) (ellipse-radii arc))
-  (draw-ellipse drawable
-               center-x center-y
-               radius-1-dx radius-1-dy radius-2-dx radius-2-dy
-               :start-angle (ellipse-start-angle arc)
-               :end-angle (ellipse-end-angle arc)
-               :filled? nil))
+    ((drawable medium) (arc elliptical-arc))
+  (draw-conic drawable arc nil))

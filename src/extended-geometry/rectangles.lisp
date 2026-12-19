@@ -7,200 +7,137 @@
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
 ;/ Rectangles
 
-(define-protocol <<rectangle-protocol>> <<polygon-protocol>>
-  function (rectangle-edges
-    rectangle :: <rectangle>)
- (=> min-x :: <real> min-y :: <real> max-x :: <real> max-y :: <real>)
-  function (rectangle-min-point
-    rectangle :: <rectangle>) (=> point :: <point>)
-  function (rectangle-max-point
-    rectangle :: <rectangle>) (=> point :: <point>)
-  function (rectangle-min-position
-    rectangle :: <rectangle>) (=> x :: <real> y :: <real>)
-  function (rectangle-max-position
-    rectangle :: <rectangle>) (=> x :: <real> y :: <real>)
-  function (rectangle-size
-    rectangle :: <rectangle>) (=> width :: <real> height :: <real>)
-  function (rectangle-width
-    rectangle :: <rectangle>) (=> width :: <real>)
-  function (rectangle-height
-    rectangle :: <rectangle>) (=> height :: <real>))
+(in-package #:cluim)
 
-(defclass <standard-rectangle> (<rectangle>) ((dylan-slot
-  sealed constant slot %min-x :: <real> ,
-    :required-init-keyword :min-x) (dylan-slot
-  sealed constant slot %min-y :: <real> ,
-    :required-init-keyword :min-y) (dylan-slot
-  sealed constant slot %max-x :: <real> ,
-    :required-init-keyword :max-x) (dylan-slot
-  sealed constant slot %max-y :: <real> ,
-    :required-init-keyword :max-y) (dylan-slot
-  sealed slot %points :: false-or (<vector>) = nil ,
-    :init-keyword :points)) (declare (dylan-modifiers sealed)))
+;; Geometry owns RECTANGLE, MAKE-RECTANGLE and RECTANGLE-EDGES because the
+;; box arithmetic and sheet protocols already use them before graphics loads.
+(defgeneric rectangle-min-position (rectangle))
+(defgeneric rectangle-max-position (rectangle))
+(defgeneric rectangle-min-point (rectangle))
+(defgeneric rectangle-max-point (rectangle))
+(defgeneric rectangle-width (rectangle))
+(defgeneric rectangle-height (rectangle))
+(defgeneric rectangle-size (rectangle))
 
-(define-domain make sealed singleton (<standard-rectangle>))
-(define-domain initialize sealed <standard-rectangle>)
+(defclass standard-rectangle (rectangle)
+  ((points :initarg :points :initform nil :accessor %points)))
 
-(defmethod rectangle-min-position
-    ((rectangle <standard-rectangle>)) (declare (dylan-results (x <real>) (y <real>)))
-  (values (%min-x rectangle) (%min-y rectangle)))
+(defun rectangle-p (object) (typep object 'rectangle))
 
-(defmethod rectangle-max-position
-    ((rectangle <standard-rectangle>)) (declare (dylan-results (x <real>) (y <real>)))
-  (values (%max-x rectangle) (%max-y rectangle)))
+(defmethod rectangle-min-position ((r rectangle))
+  (multiple-value-bind (x y) (rectangle-edges r) (values x y)))
 
-(defun make-rectangle
-    (x1 y1 x2 y2) (declare (dylan-modifiers inline)) (declare (dylan-results (rectangle <standard-rectangle>)))
-  (when (> x1 x2)
-    (swap! x1 x2))
-  (when (> y1 y2)
-    (swap! y1 y2))
-  (make <standard-rectangle>
-       :min-x x1 :min-y y1 :max-x x2 :max-y y2))
+(defmethod rectangle-max-position ((r rectangle))
+  (multiple-value-bind (left top x y) (rectangle-edges r)
+    (declare (ignore left top))
+    (values x y)))
 
 (defun make-rectangle*
-    (min-point max-point) (declare (dylan-results (rectangle <standard-rectangle>)))
-  (multiple-value-bind (min-x min-y) (point-position min-point))
-  (multiple-value-bind (max-x max-y) (point-position max-point))
-  (assert (and (<= min-x max-x) (<= min-y max-y))
-         "The min point must be to the upper-left of the max point")
-  (make <standard-rectangle>
-       :min-x min-x :min-y min-y
-       :max-x max-x :max-y max-y
-       :points (vector min-point (make-point min-x max-y)
-                      max-point (make-point max-x min-y))))
+    (min-point max-point)
+  (multiple-value-bind (min-x min-y) (point-position min-point)
+    (multiple-value-bind (max-x max-y) (point-position max-point)
+      (assert (and (<= min-x max-x) (<= min-y max-y)) ()
+              "The min point must be to the upper-left of the max point")
+      (make-instance 'standard-rectangle
+                     :left min-x :top min-y
+                     :right max-x :bottom max-y
+                     :points (vector min-point (make-point min-x max-y)
+                                     max-point (make-point max-x min-y))))))
 
-(defmethod make
-    ((class (eql <rectangle>)) &key min-point max-point) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (rectangle <standard-rectangle>)))
-  (make-rectangle* min-point max-point))
+(defmethod make-instance
+    ((class (eql (find-class 'rectangle))) &rest args
+     &key min-point max-point left top right bottom)
+  (declare (ignore args))
+  ;; Geometry's coordinate factory reaches this method with ordered edges.
+  (if (or min-point max-point)
+      (make-rectangle* min-point max-point)
+      (make-instance 'standard-rectangle :left (min left right) :top (min top bottom)
+                                         :right (max left right) :bottom (max top bottom))))
 
-(defmethod rectangle-edges
-    ((rectangle <standard-rectangle>))
- (declare (dylan-results (min-x <real>) (min-y <real>) (max-x <real>) (max-y <real>)))
-  (values (%min-x rectangle) (%min-y rectangle)
-         (%max-x rectangle) (%max-y rectangle)))
+(defmethod polygon-points ((rectangle standard-rectangle))
+  (or (%points rectangle) (setf (%points rectangle) (call-next-method))))
 
 (defmethod polygon-points
-    ((rectangle <standard-rectangle>)) (declare (dylan-results (points <vector>)))
-  (or (%points rectangle)
-  (setf (%points rectangle)
-       (vector (make-point (%min-x rectangle) (%min-y rectangle))        (funcall ; min
-                 make-point (%min-x rectangle) (%max-y rectangle))
-                 (make-point (%max-x rectangle) (%max-y rectangle))        (funcall ; max
-                 make-point (%max-x rectangle) (%min-y rectangle))))))
+    ((rectangle rectangle))
+  (multiple-value-bind (min-x min-y max-x max-y) (rectangle-edges rectangle)
+    (vector (make-point min-x min-y)        ; min
+            (make-point min-x max-y)
+            (make-point max-x max-y)        ; max
+            (make-point max-x min-y))))
 
 (defmethod rectangle-min-point
-    ((rectangle <standard-rectangle>)) (declare (dylan-results (point <standard-point>)))
+    ((rectangle rectangle))
   (aref (polygon-points rectangle) 0))
 
 (defmethod rectangle-max-point
-    ((rectangle <standard-rectangle>)) (declare (dylan-results (point <standard-point>)))
+    ((rectangle rectangle))
   (aref (polygon-points rectangle) 2))
 
-(defmethod rectangle-width
-    ((rectangle <standard-rectangle>)) (declare (dylan-results (width <real>)))
-  (- (%max-x rectangle) (%min-x rectangle)))
+(defmethod rectangle-width ((r rectangle)) (values (rectangle-size r)))
 
-(defmethod rectangle-height
-    ((rectangle <standard-rectangle>)) (declare (dylan-results (height <real>)))
-  (- (%max-y rectangle) (%min-y rectangle)))
+(defmethod rectangle-height ((r rectangle)) (nth-value 1 (rectangle-size r)))
 
-(defmethod rectangle-size
-    ((rectangle <standard-rectangle>)) (declare (dylan-results (width <real>) (height <real>)))
-  (values
-    (- (%max-x rectangle) (%min-x rectangle)) (- (%max-y rectangle) (%min-y rectangle))))
+(defmethod rectangle-size ((r rectangle))
+  (multiple-value-bind (min-x min-y max-x max-y) (rectangle-edges r)
+    (values (- max-x min-x) (- max-y min-y))))
+
+(defmethod polyline-closed-p ((r rectangle)) t)
 
 (defmethod do-polygon-coordinates
-    ((function <function>) (rectangle <standard-rectangle>)) (declare (dylan-results))
-  (function (%min-x rectangle) (%min-y rectangle))
-  (function (%min-x rectangle) (%max-y rectangle))
-  (function (%max-x rectangle) (%max-y rectangle))
-  (function (%max-x rectangle) (%min-y rectangle)))
+    (function (rectangle rectangle))
+  (multiple-value-bind (min-x min-y max-x max-y) (rectangle-edges rectangle)
+    (funcall function min-x min-y)
+    (funcall function min-x max-y)
+    (funcall function max-x max-y)
+    (funcall function max-x min-y))
+  (values))
 
 (defmethod do-polygon-segments
-    ((function <function>) (rectangle <standard-rectangle>)) (declare (dylan-results))
-  (let ((min-x (%min-x rectangle))))
-  (let ((min-y (%min-x rectangle))))
-  (let ((max-x (%max-x rectangle))))
-  (let ((max-y (%max-x rectangle))))
-  (function min-x min-y min-x max-y)
-  (function min-x max-y max-x max-y)
-  (function max-x max-y max-x min-y)
-  (function max-x min-y min-x min-y)
-  nil)
+    (function (rectangle rectangle))
+  ;; Use Y edges for Y coordinates, not the repeated X edges in Dylan.
+  (multiple-value-bind (min-x min-y max-x max-y) (rectangle-edges rectangle)
+    (funcall function min-x min-y min-x max-y)
+    (funcall function min-x max-y max-x max-y)
+    (funcall function max-x max-y max-x min-y)
+    (funcall function max-x min-y min-x min-y))
+  (values))
 
-(defmethod transform-region
-    ((transform <transform>) (rectangle <standard-rectangle>))
- (declare (dylan-results (region (type-union <standard-rectangle> <standard-polygon>))))
-  (cond ((rectilinear-transform? transform)
-    (multiple-value-bind (x1 y1) (transform-position transform (%min-x rectangle) (%min-y rectangle)))
-    (multiple-value-bind (x2 y2) (transform-position transform (%max-x rectangle) (%max-y rectangle)))
-    (make-rectangle x1 y1 x2 y2))
-  (t
-    (let ((coords (make <stretchy-vector>))) (declare (dylan-type coords <stretchy-object-vector>)))
-    (local (local-method transform-coord (x y) (declare (dylan-results))
-            (multiple-value-bind (nx ny) (transform-position transform x y))
-            (add! coords ny)
-            (add! coords nx)))
-    (do-polygon-coordinates transform-coord rectangle)
-    (make-polygon coords))))
-
-(defmethod box-edges
-    ((rectangle <standard-rectangle>))
- (declare (dylan-results (left <integer>) (top <integer>) (right <integer>) (bottom <integer>)))
-  (fix-box (min (%min-x rectangle) (%max-x rectangle))
-          (min (%min-y rectangle) (%max-y rectangle))
-          (max (%min-x rectangle) (%max-x rectangle))
-          (max (%min-y rectangle) (%max-y rectangle))))
-
-(defmethod region-equal
-    ((rect1 <standard-rectangle>) (rect2 <standard-rectangle>)) (declare (dylan-results (true? <boolean>)))
-  (and (and (and (equal (%min-x rect1) (%min-x rect2))
-  (equal (%min-y rect1) (%min-y rect2)))
-  (equal (%max-x rect1) (%max-x rect2)))
-  (equal (%max-y rect1) (%max-y rect2))))
-
-(defmethod region-contains-position?
-    ((rectangle <standard-rectangle>) (x <real>) (y <real>)) (declare (dylan-results (true? <boolean>)))
-  (and (and (and (<= (%min-x rectangle) x) (<= (%min-y rectangle) y))
-  (>= (%max-x rectangle) x)) (>= (%max-y rectangle) y)))
-
-(defmethod region-contains-region?
-    ((rect1 <standard-rectangle>) (rect2 <standard-rectangle>)) (declare (dylan-results (true? <boolean>)))
-  (and (and (and (<= (%min-x rect1) (%min-x rect2))
-  (<= (%min-y rect1) (%min-y rect2)))
-  (>= (%max-x rect1) (%max-x rect2)))
-  (>= (%max-y rect1) (%max-y rect2))))
-
-(defmethod region-intersects-region?
-    ((rect1 <standard-rectangle>) (rect2 <standard-rectangle>)) (declare (dylan-results (true? <boolean>)))
-  (let ((left (max (%min-x rect1) (%min-x rect2)))))
-  (let ((top (max (%min-y rect1) (%min-y rect2)))))
-  (let ((right (min (%max-x rect1) (%max-x rect2)))))
-  (let ((bottom (min (%max-y rect1) (%max-y rect2)))))
-  (and (>= right left) (>= bottom top)))
+;; Geometry handles rectilinear transforms, bounds, equality, containment
+;; and intersection. Only a nonrectilinear transform requires a polygon.
+(defmethod transform-rectangle-as-polygon ((tr transform) (r rectangle))
+  (make-polygon (transform-coordinate-sequence tr (polygon-coordinates r))))
 
 
 ;/ Lines x Rectangles
 
-(defmethod region-contains-region?
-    ((rect <rectangle>) (line <standard-line>)) (declare (dylan-results (true? <boolean>)))
-  (and (region-contains-position? rect (%start-x line) (%start-y line))
-  (region-contains-position? rect (%end-x line) (%end-y line))))
+(defmethod region-contains-region-p ((a rectangle) (b line))
+  (and (multiple-value-call #'region-contains-position-p a (line-start-position b))
+       (multiple-value-call #'region-contains-position-p a (line-end-position b))))
 
-(defmethod region-intersects-region?
-    ((rect <rectangle>) (line <standard-line>)) (declare (dylan-results (true? <boolean>)))
-  (multiple-value-bind (left top right bottom) (rectangle-edges rect))
-  (multiple-value-bind (x0 y0 x1 y1) (clip-line-to-box (%start-x line) (%start-y line) (%end-x line) (%end-y line)
-                       left top right bottom))
-  (ignore y0 x1 y1)
-  (and x0 t))
+(defmethod region-contains-region-p ((a rectangle) (b polygon)) (contains-vertices-p a b))
+(defmethod region-contains-region-p ((a rectangle) (b polyline)) (contains-vertices-p a b))
+(defmethod region-contains-region-p ((a bounding-box) (b line)) (contains-vertices-p a b))
+(defmethod region-contains-region-p ((a bounding-box) (b polygon)) (contains-vertices-p a b))
+(defmethod region-contains-region-p ((a bounding-box) (b polyline)) (contains-vertices-p a b))
 
-(defmethod region-intersects-region?
-    ((line <standard-line>) (rect <rectangle>)) (declare (dylan-results (true? <boolean>)))
-  (multiple-value-bind (left top right bottom) (rectangle-edges rect))
-  (multiple-value-bind (x0 y0 x1 y1) (clip-line-to-box (%start-x line) (%start-y line) (%end-x line) (%end-y line)
-                       left top right bottom))
-  (ignore y0 x1 y1)
-  (and x0 t))
+(defun clipped-line (line box)
+  (multiple-value-bind (x y xx yy)
+      (multiple-value-call #'clip-line-to-box (line-start-position line) (line-end-position line)
+        (if (rectangle-p box) (rectangle-edges box) (box-edges box)))
+    (if x (make-line x y xx yy) +nowhere+)))
+
+(defmethod region-intersection ((a line) (b rectangle)) (clipped-line a b))
+(defmethod region-intersection ((a rectangle) (b line)) (clipped-line b a))
+(defmethod region-intersection ((a line) (b bounding-box)) (clipped-line a b))
+(defmethod region-intersection ((a bounding-box) (b line)) (clipped-line b a))
+
+(defmethod region-intersects-region-p ((a line) (b rectangle)) (not (eq (clipped-line a b) +nowhere+)))
+(defmethod region-intersects-region-p ((a rectangle) (b line)) (region-intersects-region-p b a))
+(defmethod region-intersects-region-p ((a line) (b bounding-box)) (not (eq (clipped-line a b) +nowhere+)))
+(defmethod region-intersects-region-p ((a bounding-box) (b line)) (region-intersects-region-p b a))
+
+(defmethod region-intersects-region-p ((a polygon) (b rectangle)) (polygon-contact-p a b))
+(defmethod region-intersects-region-p ((a rectangle) (b polygon)) (polygon-contact-p b a))
+(defmethod region-intersects-region-p ((a polygon) (b bounding-box))
+  (polygon-contact-p a (multiple-value-call #'make-rectangle (box-edges b))))
+(defmethod region-intersects-region-p ((a bounding-box) (b polygon)) (region-intersects-region-p b a))

@@ -5,160 +5,125 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+(in-package #:cluim)
+
+(export '(progress-note *progress-note* progress-note-sheet progress-note-frame
+          progress-note-label clear-progress-note display-progress-note
+          raise-progress-note lower-progress-note noting-progress do-noting-progress
+          note-progress note-progress-in-phases))
+
 ;/ Progress notes
 
 ; The current progress note
-(defparameter *progress-note* nil (declare (dylan-modifiers thread)))
+(defvar *progress-note* nil)
 
-(defgeneric clear-progress-note
-    ((framem <abstract-frame-manager>) note) (declare (dylan-modifiers open))) (=>)
-(defgeneric display-progress-note
-    ((framem <abstract-frame-manager>) note) (declare (dylan-modifiers open))) (=>)
-(defgeneric raise-progress-note
-    ((framem <abstract-frame-manager>) (frame <abstract-frame>)) (declare (dylan-modifiers open)))
- (=> sheet :: (false-or <sheet>))
-(defgeneric lower-progress-note
-    ((framem <abstract-frame-manager>) (frame <abstract-frame>) sheet) (declare (dylan-modifiers open))) (=>)
+(defgeneric clear-progress-note (framem note))
+(defgeneric display-progress-note (framem note))
+(defgeneric raise-progress-note (framem frame))
+(defgeneric lower-progress-note (framem frame sheet))
 
+(defclass progress-note ()
+  ((sheet :initarg :sheet :initform nil :accessor progress-note-sheet)
+   (frame :initarg :frame :initform nil :reader progress-note-frame)
+   (label :initarg :label :initform nil :reader progress-note-label)
+   (numerator :initform 0 :accessor %numerator)
+   (denominator :initform 1 :accessor %denominator)))
 
-(defclass <progress-note> (<object>) ((dylan-slot
-  sealed slot progress-note-sheet = nil ,
-    :init-keyword :sheet) (dylan-slot
-  sealed slot progress-note-frame = nil ,
-    :init-keyword :frame) (dylan-slot
-  sealed slot progress-note-label = nil ,
-    :init-keyword :label ,
-    :setter %label-setter) (dylan-slot
-  sealed slot %numerator = 0) (dylan-slot
-  sealed slot %denominator = 1)) (declare (dylan-modifiers sealed)))
-
-(define-domain make sealed singleton (<progress-note>))
-(define-domain initialize sealed <progress-note>)
-
-(defmethod progress-note-label-setter (label (note <progress-note>)) (declare (dylan-results label))
-  (setf (%label note) label)
-  (let ((frame (progress-note-frame note))))
-  (when frame
-    (display-progress-note (frame-manager frame) note))
+(defmethod (setf progress-note-label) (label (note progress-note))
+  (setf (slot-value note 'label) label)
+  (let ((frame (progress-note-frame note)))
+    (when frame (display-progress-note (frame-manager frame) note)))
   label)
 
+(defmacro noting-progress ((sheet label &key cursor) &body body)
+  `(do-noting-progress ,sheet ,label (lambda () ,@body) :cursor ,cursor))
 
-(define-macro noting-progress
-  (dylan-brace (noting-progress ? label:expression) ? : body end)
-    => (dylan-brace (progn
-           (let ((noting-progress-body (lambda () ? body))))
-           (do-noting-progress nil ? label noting-progress-body)))
-  (dylan-brace (noting-progress ? sheet:expression ? label:expression) ? : body end)
-    => (dylan-brace (progn
-           (let ((noting-progress-body (lambda () ? body))))
-           (do-noting-progress ? sheet ? label noting-progress-body))))
+(defgeneric do-noting-progress (object label continuation &key frame cursor))
+(defmethod do-noting-progress
+    ((sheet sheet) label continuation &key frame cursor)
+  (let ((frame (or frame (sheet-frame sheet))))
+    (if frame
+      (let* ((old-note *progress-note*)
+             (new-note (make-instance 'progress-note :label label :sheet sheet :frame frame))
+             (old-cursor (frame-cursor-override frame))
+             (framem (frame-manager frame)))
+        (flet ((initialize-progress ()
+                 (when cursor (setf (frame-cursor-override frame) cursor))
+                 (display-progress-note framem new-note))
+               (finish-progress ()
+                 ; If there was an old note, restore it, otherwise get rid
+                 ; of the progress note display
+                 (when cursor (setf (frame-cursor-override frame) old-cursor))
+                 (if old-note
+                     (display-progress-note framem old-note)
+                     (lower-progress-note framem frame sheet))))
+          (let ((*progress-note* new-note))
+            (unwind-protect
+                 (progn (call-in-frame frame #'initialize-progress) (funcall continuation))
+              (call-in-frame frame #'finish-progress)))))
+        (funcall continuation))))
 
 (defmethod do-noting-progress
-    ((sheet <sheet>) label (continuation <function>)
-     &key (frame (sheet-frame sheet)) cursor)
- (declare (dylan-results &rest values))
-  (let ((old-note *progress-note*)))
-  (let ((new-note (make <progress-note>
-                      :label label
-                      :sheet sheet
-                      :frame frame))))
-  (let ((pointer (and (port sheet) (port-pointer (port frame))))))
-  (let ((old-cursor (frame-cursor-override frame))))
-  (let ((framem (frame-manager frame))))
-  (local
-    (local-method initialize-progress
-        () (declare (dylan-results))
-      (when cursor
-        (setf (frame-cursor-override frame) cursor))
-      (display-progress-note framem new-note))
-
-    (local-method finish-progress
-        () (declare (dylan-results))
-      ; If there was an old note, restore it, otherwise get rid
-      ; of the progress note display
-      (when cursor
-        (setf (frame-cursor-override frame) old-cursor))
-      (cond (old-note
-        (display-progress-note framem old-note))
-      (t
-        (lower-progress-note framem frame sheet)))))
-
-  (dynamic-bind (equal *progress-note* new-note)
-    (block
-      (call-in-frame frame initialize-progress)
-      (continuation)
-    (dylan-cleanup
-      (call-in-frame frame finish-progress)))))
+    ((sheet null) label continuation &key ((:frame frame) (current-frame)) cursor)
+  (if (and frame (frame-manager frame))
+      (let ((sheet (raise-progress-note (frame-manager frame) frame)))
+        (if sheet
+            (do-noting-progress sheet label continuation :frame frame :cursor cursor)
+            (funcall continuation)))
+      (funcall continuation)))
 
 (defmethod do-noting-progress
-    ((sheet (eql nil)) label (continuation <function>)
-     &key (frame (current-frame)) cursor)
- (declare (dylan-results &rest values))
-  (let ((sheet (raise-progress-note (frame-manager frame) frame))))
-  (cond (sheet
-    (do-noting-progress sheet label continuation
-                       :frame frame :cursor cursor))
-  (t
-    (continuation))))
+    ((frame frame) label continuation &key ((:frame ignored-frame) frame) cursor)
+  (declare (ignore ignored-frame))
+  (do-noting-progress nil label continuation :frame frame :cursor cursor))
 
-(defmethod do-noting-progress
-    ((frame <frame>) label (continuation <function>)
-     &key :frame (_frame frame) cursor) (declare (dylan-results &rest values))
-  (ignore _frame)
-  (do-noting-progress nil label continuation
-                     :frame frame :cursor cursor))
-
-
-(defmethod note-progress
-    (numerator denominator
-     &key (note *progress-note*) label cursor) (declare (dylan-results))
+(defun note-progress
+    (numerator denominator &key (note *progress-note*) label cursor)
   (when note
-    (let ((frame (progress-note-frame note))))
-    (let ((framem (frame-manager frame))))
-    (let ((pointer (port-pointer (port frame)))))
-    (when (and pointer cursor)
-      (setf (funcall ;--- This won't 'stick', should we use frame-override-cursor?
-      pointer-cursor pointer) cursor))
-    (when label
-      (setf (%label note) label))
-    (setf (%numerator note) numerator)
-    (setf (%denominator note) denominator)
-    (call-in-frame frame display-progress-note framem note)))
+    (let* ((frame (progress-note-frame note))
+           (framem (frame-manager frame)))
+      (let ((pointer (and (port frame) (port-pointer (port frame)))))
+        (when (and pointer cursor)
+          ;--- This won't 'stick', should we use frame-override-cursor?
+          (setf (pointer-cursor pointer) cursor)))
+      (when label (setf (slot-value note 'label) label))
+      (setf (%numerator note) numerator (%denominator note) denominator)
+      (call-in-frame frame #'display-progress-note framem note)))
+  (values))
 
-(defmethod note-progress-in-phases
-    (numerator denominator
-     &key (note *progress-note*) label (phase-number 0) (n-phases 1)) (declare (dylan-results))
+(defun note-progress-in-phases
+    (numerator denominator &key (note *progress-note*) label (phase-number 0) (n-phases 1))
   (when note
     (note-progress (+ (* denominator phase-number) numerator)
-                  (* denominator n-phases)
-                  :note note :label label)))
+                   (* denominator n-phases) :note note :label label))
+  (values))
 
 
 ;/ Default implementation of progress notes, using the status bar
 
-(defmethod raise-progress-note
-    ((framem <basic-frame-manager>) (frame <frame>))
- (declare (dylan-results (sheet (false-or <sheet>))))
+(defmethod raise-progress-note ((framem basic-frame-manager) (frame frame))
+  (declare (ignore framem))
   (frame-status-bar frame))
 
-(defmethod clear-progress-note
-    ((framem <basic-frame-manager>) (note <progress-note>)) (declare (dylan-results))
-  (let ((sheet (progress-note-sheet note))))
-  (when sheet
-    (setf (gadget-value sheet) nil)))
+(defmethod clear-progress-note (framem (note progress-note))
+  (declare (ignore framem))
+  (let ((sheet (progress-note-sheet note)))
+    (when sheet (setf (gadget-value sheet) nil)))
+  (values))
 
-(defmethod display-progress-note
-    ((framem <basic-frame-manager>) (note <progress-note>)) (declare (dylan-results))
-  (let ((sheet (progress-note-sheet note))))
-  (let ((denominator (%denominator note))))
-  (when (> denominator 0)
-    (setf (gadget-value-range sheet) (range :from 0 :to denominator)))
-  (setf (gadget-label sheet) (progress-note-label note))
-  (setf (gadget-value sheet) (%numerator note)))
+(defmethod display-progress-note (framem (note progress-note))
+  (declare (ignore framem))
+  (let ((sheet (progress-note-sheet note))
+        (denominator (%denominator note)))
+    (when sheet
+      (when (> denominator 0)
+        (setf (gadget-value-range sheet) (list 0 denominator)))
+      (setf (gadget-label sheet) (progress-note-label note))
+      (setf (gadget-value sheet) (%numerator note))))
+  (values))
 
-(defmethod lower-progress-note
-    ((framem <basic-frame-manager>) (frame <frame>)
-     (gadget <status-bar>))
- (declare (dylan-results))
-  (setf (funcall ; Switch off the progress control, but leave the last message
-  gadget-value gadget) nil))
+(defmethod lower-progress-note (framem (frame frame) (gadget status-bar))
+  (declare (ignore framem frame))
+  ; Switch off the progress control, but leave the last message
+  (setf (gadget-value gadget) nil)
+  (values))

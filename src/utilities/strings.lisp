@@ -8,360 +8,295 @@
 ;/ String and character functions
 ;/ Note that this assumes <byte-string> implements 7-bit ASCII encoding
 
+(in-package #:cluim)
+
+(export '(ascii-char-equal ascii-char-less ascii-char-greater
+          ascii-string-equal ascii-string-less ascii-string-greater string-compare
+          ascii-alpha-char-p ascii-digit-char-p ascii-alphanumeric-char-p
+          ascii-upper-case-p ascii-lower-case-p ascii-graphic-char-p
+          ascii-standard-char-p whitespace-char-p
+          ascii-string-capitalize string-capitalize!
+          string-pluralize string-a-or-an pronounce-string string-search-set))
+
 ;/ Utilities
 
-(defun upper-case-code?
-    ((code <integer>)) (declare (dylan-modifiers inline)) (declare (dylan-results (true? <boolean>)))
-  (and (<= (as <integer> #\A) code) (<= code (as <integer> #\Z))))
+(declaim (inline upper-case-code-p lower-case-code-p))
+(defun upper-case-code-p (code)
+  (<= (char-code #\A) code (char-code #\Z)))
 
-(defun lower-case-code?
-    ((code <integer>)) (declare (dylan-modifiers inline)) (declare (dylan-results (true? <boolean>)))
-  (and (<= (as <integer> #\a) code) (<= code (as <integer> #\z))))
+(defun lower-case-code-p (code)
+  (<= (char-code #\a) code (char-code #\z)))
 
 
 ;/ Case-insensitive character comparisons
 
-(defmethod char-equal?
-    ((char1 <byte-character>) (char2 <byte-character>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (true? <boolean>)))
-  (let ((code1 (as <integer> char1))))
-  (let ((code2 (as <integer> char2))))
-  (or (eq code1 code2)
-  (and (and (zero? (logand #o337 (logxor code1 code2)))
-     (or (upper-case-code? code1) (lower-case-code? code1)))
-     (or (upper-case-code? code2) (lower-case-code? code2)))))
+(defgeneric ascii-char-equal (char1 char2))
+(defmethod ascii-char-equal
+    ((char1 character) (char2 character))
+  (let ((code1 (char-code char1))
+        (code2 (char-code char2)))
+    (or (= code1 code2)
+        (and (zerop (logand #o337 (logxor code1 code2)))
+             (or (upper-case-code-p code1) (lower-case-code-p code1))
+             (or (upper-case-code-p code2) (lower-case-code-p code2))))))
 
-(defmethod char-less?
-    ((char1 <byte-character>) (char2 <byte-character>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (true? <boolean>)))
-  (let ((code1 (as <integer> char1))))
-  (let ((code2 (as <integer> char2))))
-  (when (lower-case-code? code1)
-    (setf code1 (logxor code1 #o40)))
-  (when (lower-case-code? code2)
-    (setf code2 (logxor code2 #o40)))
-  (< code1 code2))
+(defgeneric ascii-char-less (char1 char2))
+(defmethod ascii-char-less
+    ((char1 character) (char2 character))
+  (let ((code1 (char-code char1))
+        (code2 (char-code char2)))
+    (when (lower-case-code-p code1)
+      (setf code1 (logxor code1 #o40)))
+    (when (lower-case-code-p code2)
+      (setf code2 (logxor code2 #o40)))
+    (< code1 code2)))
 
-(defmethod char-greater?
-    ((char1 <byte-character>) (char2 <byte-character>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (true? <boolean>)))
-  (let ((code1 (as <integer> char1))))
-  (let ((code2 (as <integer> char2))))
-  (when (lower-case-code? code1)
-    (setf code1 (logxor code1 #o40)))
-  (when (lower-case-code? code2)
-    (setf code2 (logxor code2 #o40)))
-  (> code1 code2))
+(defgeneric ascii-char-greater (char1 char2))
+(defmethod ascii-char-greater
+    ((char1 character) (char2 character))
+  (ascii-char-less char2 char1))
 
 
 ;/ Case-insensitive string comparisons
 
-(defmethod string-equal?
-    ((string1 <byte-string>) (string2 <byte-string>)
-     &key (start1 <integer> 0) (end1 <integer> (size string1))
-          (start2 <integer> 0) (end2 <integer> (size string2))) (declare (dylan-modifiers sealed))
- (declare (dylan-results (true? <boolean>)))
-  (range-check string1 (size string1) start1 end1)
-  (range-check string2 (size string2) start2 end2)
-  (block return
-    (and (equal (- end1 start1) (- end2 start2))
-    (without-bounds-checks
-        (loop for i :: <integer> from start1 below end1 ,
-             j :: <integer> from start2 below end2 do
-          (let ((char1 (aref string1 i))) (declare (dylan-type char1 <byte-character>)))
-          (let ((char2 (aref string2 j))) (declare (dylan-type char2 <byte-character>)))
-          (unless (char-equal? char1 char2)
-            (return nil))
-        finally
-          (return t))))))
+(defgeneric ascii-string-equal (string1 string2 &key start1 end1 start2 end2))
+(defmethod ascii-string-equal
+    ((string1 string) (string2 string)
+     &key (start1 0) (end1 (length string1))
+          (start2 0) (end2 (length string2)))
+  (range-check string1 (length string1) start1 end1)
+  (range-check string2 (length string2) start2 end2)
+  (and (= (- end1 start1) (- end2 start2))
+       (loop for i from start1 below end1
+             for j from start2 below end2
+             always (ascii-char-equal (char string1 i) (char string2 j)))))
 
-(defmethod string-less?
-    ((string1 <byte-string>) (string2 <byte-string>)
-     &key (start1 <integer> 0) (end1 <integer> (size string1))
-          (start2 <integer> 0) (end2 <integer> (size string2))) (declare (dylan-modifiers sealed))
- (declare (dylan-results (true? <boolean>)))
-  (range-check string1 (size string1) start1 end1)
-  (range-check string2 (size string2) start2 end2)
-  (let ((length1 (- end1 start1))))
-  (let ((length2 (- end2 start2))))
-  (let ((result (string-compare string1 start1
-                              string2 start2 (min length1 length2)))))
-  (cond ((equal result 0)
-    (< length1 length2))
-  (t
-    (< result 0))))
+(defgeneric string-compare (string1 start1 string2 start2 count))
+(defgeneric ascii-string-less (string1 string2 &key start1 end1 start2 end2))
+(defmethod ascii-string-less
+    ((string1 string) (string2 string)
+     &key (start1 0) (end1 (length string1))
+          (start2 0) (end2 (length string2)))
+  (range-check string1 (length string1) start1 end1)
+  (range-check string2 (length string2) start2 end2)
+  (let* ((length1 (- end1 start1))
+         (length2 (- end2 start2))
+         (result (string-compare string1 start1
+                                 string2 start2 (min length1 length2))))
+    (if (zerop result)
+        (< length1 length2)
+        (< result 0))))
 
-(defmethod string-greater?
-    ((string1 <byte-string>) (string2 <byte-string>)
-     &key (start1 <integer> 0) (end1 <integer> (size string1))
-          (start2 <integer> 0) (end2 <integer> (size string2))) (declare (dylan-modifiers sealed))
- (declare (dylan-results (true? <boolean>)))
-  (range-check string1 (size string1) start1 end1)
-  (range-check string2 (size string2) start2 end2)
-  (let ((length1 (- end1 start1))))
-  (let ((length2 (- end2 start2))))
-  (let ((result (string-compare string1 start1
-                              string2 start2 (min length1 length2)))))
-  (cond ((equal result 0)
-    (> length1 length2))
-  (t
-    (> result 0))))
+(defgeneric ascii-string-greater (string1 string2 &key start1 end1 start2 end2))
+(defmethod ascii-string-greater
+    ((string1 string) (string2 string)
+     &key (start1 0) (end1 (length string1))
+          (start2 0) (end2 (length string2)))
+  (range-check string1 (length string1) start1 end1)
+  (range-check string2 (length string2) start2 end2)
+  (let* ((length1 (- end1 start1))
+         (length2 (- end2 start2))
+         (result (string-compare string1 start1
+                                 string2 start2 (min length1 length2))))
+    (if (zerop result)
+        (> length1 length2)
+        (> result 0))))
 
 (defmethod string-compare
-    ((string1 <byte-string>) (start1 <integer>)
-     (string2 <byte-string>) (start2 <integer>) (count <integer>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (result <integer>)))
-  (let ((subrange1 (- (size string1) start1))))
-  (let ((subrange2 (- (size string2) start2))))
-  (let ((state 0)))
-  (dylan-case
-    (> count subrange1) =>
-      (dylan-case
-        (> count subrange2) =>
-          (setf count (min subrange1 subrange2))
-          (setf state 1)
-        otherwise =>
-          (setf count subrange1)
-          (setf state 2))
-    (> count subrange2) =>
-      (setf count subrange2)
-      (setf state 3))
-  (block return
-    (without-bounds-checks
-      (loop for i1 :: <integer> = start1 then i1 + 1 ,
-           i2 :: <integer> = start2 then i2 + 1 ,
-           :until count = 0 do
-        (let ((char1 (aref string1 i1))) (declare (dylan-type char1 <byte-character>)))
-        (let ((char2 (aref string2 i2))) (declare (dylan-type char2 <byte-character>)))
-        (unless (char-equal? char1 char2)
-          (return (cond ((char-less? char1 char2)
-                   (- (- start1 i1) 1))
-                 (t
-                   (- (+ i1 1) start1)))))
-        (setf count (- count 1))
-      finally
-        (dylan-select state
-          0 => 0
-          1 => (dylan-case
-                 (equal subrange1 subrange2) => 0
-                 (< subrange1 subrange2) => (- -1 i1)
-                 otherwise => (+ i1 1))
-          2 (- (=> (- start1 i1)) 1)
-          otherwise (+ (=> (- i1 start1)) 1))))))
+    ((string1 string) (start1 integer)
+     (string2 string) (start2 integer) (count integer))
+  (range-check string1 (length string1) start1 start1)
+  (range-check string2 (length string2) start2 start2)
+  (check-type count (integer 0 *))
+  (let ((subrange1 (- (length string1) start1))
+        (subrange2 (- (length string2) start2)))
+    (loop for i1 from start1
+          for i2 from start2
+          repeat (min count subrange1 subrange2)
+          do (let ((char1 (char string1 i1))
+                   (char2 (char string2 i2)))
+               (unless (ascii-char-equal char1 char2)
+                 (return (if (ascii-char-less char1 char2)
+                             (- start1 i1 1)
+                             (- (1+ i1) start1)))))
+          finally
+             (return
+               (cond ((<= count (min subrange1 subrange2)) 0)
+                     ;; When both ranges run out Dylan uses the absolute index.
+                     ((> count (max subrange1 subrange2))
+                      (cond ((= subrange1 subrange2) 0)
+                            ((< subrange1 subrange2) (- -1 i1))
+                            (t (1+ i1))))
+                     ((> count subrange1) (- start1 i1 1))
+                     (t (1+ (- i1 start1))))))))
 
 
 ;/ Predicates
 
-(defmethod alpha-char?
-    ((char <byte-character>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
-  (let ((code (as <integer> char))))
-  (or (upper-case-code? code) (lower-case-code? code)))
+(defgeneric ascii-alpha-char-p (char))
+(defmethod ascii-alpha-char-p ((char character))
+  (let ((code (char-code char)))
+    (or (upper-case-code-p code) (lower-case-code-p code))))
 
-(defmethod digit-char?
-    ((char <byte-character>) &key (radix <integer> 10)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
-  (let ((code (as <integer> char))))
-  (or (and (<= (as <integer> #\0) code) (<= code (as <integer> #\9)))
-  (and (and (> radix 10) (< radix 36))
-     (or (and (>= code (as <integer> #\A)) (< (- code (as <integer> #\A)) (- radix 10)))
-        (and (>= code (as <integer> #\a)) (< (- code (as <integer> #\a)) (- radix 10)))))))
+(defgeneric ascii-digit-char-p (char &key radix))
+(defmethod ascii-digit-char-p ((char character) &key (radix 10))
+  (let ((code (char-code char)))
+    (or (<= (char-code #\0) code (char-code #\9))
+        (and (< 10 radix 36)
+             (or (<= 0 (- code (char-code #\A)) (- radix 11))
+                 (<= 0 (- code (char-code #\a)) (- radix 11)))))))
 
-(defmethod alphanumeric-char?
-    ((char <byte-character>)) (declare (dylan-modifiers sealed inline)) (declare (dylan-results (true? <boolean>)))
-  (or (alpha-char? char) (digit-char? char)))
+(defgeneric ascii-alphanumeric-char-p (char))
+(defmethod ascii-alphanumeric-char-p ((char character))
+  (or (ascii-alpha-char-p char) (ascii-digit-char-p char)))
 
 
-(defmethod upper-case?
-    ((char <byte-character>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
-  (let ((code (as <integer> char))))
-  (upper-case-code? code))
+(defgeneric ascii-upper-case-p (char))
+(defmethod ascii-upper-case-p ((char character))
+  (upper-case-code-p (char-code char)))
 
-(defmethod lower-case?
-    ((char <byte-character>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
-  (let ((code (as <integer> char))))
-  (lower-case-code? code))
+(defgeneric ascii-lower-case-p (char))
+(defmethod ascii-lower-case-p ((char character))
+  (lower-case-code-p (char-code char)))
 
 
 ; Returns #t iff the character is a "graphic" (printing) character
-(defmethod graphic-char?
-    ((char <byte-character>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
-  (let ((code (as <integer> char))))
-  (and (<= (as <integer> #\Space) code) (<= code (as <integer> #\~))))
+(defgeneric ascii-graphic-char-p (char))
+(defmethod ascii-graphic-char-p ((char character))
+  (<= (char-code #\Space) (char-code char) (char-code #\~)))
 
 ; Returns #t iff the character is a "graphic" (printing) character
 ; or is one of the other "standard" characters
-(defmethod standard-char?
-    ((char <byte-character>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
-  (let ((code (as <integer> char))))
-  (or (or (or (or (or (and (<= (as <integer> #\Space) code) (<= code (as <integer> #\~)))
-  (eq code (as <integer> #\Newline)))
-  (eq code (as <integer> #\Return)))
-  (eq code (as <integer> #\Tab)))
-  (eq code (as <integer> #\Backspace)))
-  (eq code (as <integer> #\Page))))
+(defgeneric ascii-standard-char-p (char))
+(defmethod ascii-standard-char-p ((char character))
+  (or (ascii-graphic-char-p char)
+      (char= char #\Newline) (char= char #\Return) (char= char #\Tab)
+      (char= char #\Backspace) (char= char #\Page)))
 
-(defmethod whitespace-char?
-    ((char <byte-character>)) (declare (dylan-modifiers sealed inline)) (declare (dylan-results (true? <boolean>)))
-  (or (eq char #\Space) (eq char #\Tab)))
+(defgeneric whitespace-char-p (char))
+(defmethod whitespace-char-p ((char character))
+  (or (char= char #\Space) (char= char #\Tab)))
 
 
 ;/ Other string utilities
 
-(defun string-capitalize
-    ((string <byte-string>)
-     &key :start (_start <integer> 0) :end (_end <integer> (size string))) (declare (dylan-modifiers inline))
- (declare (dylan-results (string <byte-string>)))
-  (string-capitalize! (copy-sequence string) :start _start :end _end))
+(defgeneric string-capitalize! (string &key start end))
+(defun ascii-string-capitalize
+    (string &key (start 0) (end (length string)))
+  (string-capitalize! (copy-seq string) :start start :end end))
 
 (defmethod string-capitalize!
-    ((string <byte-string>)
-     &key :start (_start <integer> 0) :end (_end <integer> (size string))) (declare (dylan-modifiers sealed))
- (declare (dylan-results (string <byte-string>)))
-  (range-check string (size string) _start _end)
-  (let ((state nil)))
-  (without-bounds-checks
-    (loop for i :: <integer> from _start below _end do
-      (let ((char (aref string i))) (declare (dylan-type char <byte-character>)))
-      (dylan-case
-        (not state) =>                ; between words
-          (dylan-case
-            (alpha-char? char) =>
-              (setf (aref string i) (as-uppercase char))
-              (setf state t)
-            (digit-char? char) =>
-              (setf state t))
-        otherwise =>
-          (dylan-case
-            (alpha-char? char) =>
-              (setf (aref string i) (as-lowercase char))
-            (not (digit-char? char)) =>
-              (setf state nil)))))
+    ((string string) &key (start 0) (end (length string)))
+  (range-check string (length string) start end)
+  (let ((state nil))
+    (loop for i from start below end
+          for char = (char string i)
+          do (cond ((not state)                ; between words
+                    (when (ascii-alpha-char-p char)
+                      (setf (char string i) (char-upcase char)))
+                    (setf state (ascii-alphanumeric-char-p char)))
+                   ((ascii-alpha-char-p char)
+                    (setf (char string i) (char-downcase char)))
+                   ((not (ascii-digit-char-p char))
+                    (setf state nil)))))
   string)
 
 
 ;/ Cool string hacks
 
+(defgeneric string-search-set (string char-set &key start end from-end test))
+
 ; Pluralize the given string
-(defmethod string-pluralize
-    ((string <byte-string>) &key count) (declare (dylan-results (plural <byte-string>)))
-  (let ((length (size string))) (declare (dylan-type length <integer>)))
-  (let ((pos (+ (or (string-search-set string (vector #\Space #\Tab) :from-end? t) -1) 1))) (declare (dylan-type pos <integer>)))
-  (cond ((or (equal length 0) (and count (equal count 1)))
-    string)
-  (t
-    (let ((flush nil)))
-    (let ((suffix nil)))
-    (let ((last-char (aref string (- length 1)))) (declare (dylan-type last-char <byte-character>)))
-    (let ((penult-char (cond ((> length 1) (aref string (- length 2))) (t #\*)))) (declare (dylan-type penult-char <byte-character>)))
-    (local (local-method find-char ((chars <byte-string>) (char <byte-character>))
-            (member? char chars :test char-equal?)))
-    (dylan-case
-      (and (char-equal? last-char #\y)
-      (not (find-char "aeiou" penult-char))) =>
-        (setf flush 1)
-        (setf suffix "ies")
-      (or (string-equal? string "ox" :start1 pos)
-      (string-equal? string "vax" :start1 pos)) =>
-        (setf suffix "en")
-      (and (>= length 5)
-      (string-equal? string "index" :start1 (- length 5))) =>
-        (setf flush 2)
-        (setf suffix "ices")
-      (or (and (char-equal? last-char #\h) (find-char "cs" penult-char))
-      (find-char "szx" last-char)) =>
-        (setf suffix "es")
-      (and (and (>= length 3)
-      (string-equal? string "man" :start1 (- length 3)))
-      (not (string-equal? string "human" :start1 pos))) =>
-        (setf flush 2)
-        (setf suffix "en")
-      (and (>= length 3)
-      (string-equal? string "ife" :start1 (- length 3))) =>
-        (setf flush 2)
-        (setf suffix "ves")
-      (and (>= length 5)
-      (string-equal? string "child" :start1 (- length 5))) =>
-        (setf suffix "ren")
-      otherwise =>
-        (setf suffix "s"))
-    (concatenate-as <byte-string>
-                   (cond (flush (copy-sequence string :start 0 :end (- length flush)))
-                   (t string))
-                   suffix))))
+(defgeneric string-pluralize (string &key count))
+(defmethod string-pluralize ((string string) &key count)
+  (let* ((length (length string))
+         (pos (1+ (or (string-search-set string '(#\Space #\Tab) :from-end t) -1))))
+    (if (or (zerop length) (eql count 1))
+        string
+        (let ((last-char (char string (1- length)))
+              (penult-char (if (> length 1) (char string (- length 2)) #\*)))
+          (flet ((find-char (chars char)
+                   (find char chars :test #'ascii-char-equal))
+                 (ends-in (suffix)
+                   (and (>= length (length suffix))
+                        (ascii-string-equal string suffix :start1 (- length (length suffix)))))
+                 (append-suffix (suffix &optional (flush 0))
+                   (concatenate 'string (if (zerop flush) string
+                                            (subseq string 0 (- length flush)))
+                                suffix)))
+            (cond ((and (ascii-char-equal last-char #\y)
+                        (not (find-char "aeiou" penult-char)))
+                   (append-suffix "ies" 1))
+                  ((or (ascii-string-equal string "ox" :start1 pos)
+                       (ascii-string-equal string "vax" :start1 pos))
+                   (append-suffix "en"))
+                  ((ends-in "index")
+                   (append-suffix "ices" 2))
+                  ((or (and (ascii-char-equal last-char #\h) (find-char "cs" penult-char))
+                       (find-char "szx" last-char))
+                   (append-suffix "es"))
+                  ((and (ends-in "man")
+                        (not (ascii-string-equal string "human" :start1 pos)))
+                   (append-suffix "en" 2))
+                  ((ends-in "ife")
+                   (append-suffix "ves" 2))
+                  ((ends-in "child")
+                   (append-suffix "ren"))
+                  (t (append-suffix "s"))))))))
+
+(defgeneric pronounce-string (string))
 
 ; Returns an article to be used with the specified string
 ; We admittedly heuristicate...
-(defmethod string-a-or-an
-    ((string <byte-string>)) (declare (dylan-results (article <byte-string>)))
-  (let ((length (size string))) (declare (dylan-type length <integer>)))
-  (cond ((equal length 0)
-    "")
-  (t
-    (let ((char (aref string 0))) (declare (dylan-type char <byte-character>)))
-    (cond ((digit-char? char)        (funcall ; pronounce leading digits number
-      string-a-or-an (pronounce-string string)))
-    (t
-      (local (local-method find-char ((chars <byte-string>) (char <byte-character>))
-              (member? char chars :test char-equal?)))
-      (dylan-case
-        (or (string-equal? string "one")
-        (and (>= length 4) (string-equal? string "one " :end1 4))) =>
-          "a "
-        (or (or (equal length 1)
-        ; "an x", but "a xylophone"
-        ; "an fff", but "a frog"
-        (not (string-search-set string "aeiou")))
-        ; "an xl400", but "a xylophone"
-        (string-search-set string "0123456789")) =>
-          (cond ((find-char "aefhilmnorsx" char) "an ") (t "a "))
-        otherwise =>
-          (cond ((or (or (find-char "aio" char)
-              ; "an egg", but "a eunich"
-              (and (char-equal? char #\e)
-                 (not (string-equal? string "eu" :end1 2))))
-              ; "an umbrella", but "a unicorn"
-              ; "a uniform", but "an uninformed ..."
-              ; And of course, "a unix"
-              (and (char-equal? char #\u)
-                 (not (and (string-equal? string "uni" :end1 3)
-                     (or (< length 5)
-                        ; Treat "y" as a vowel here, e.g., "unicycle"
-                        (not (find-char "bcdfghjklmnpqrstvwxz" (aref string 4))))))))
-            "an ")
-          (t
-            "a "))))))))
+(defgeneric string-a-or-an (string))
+(defmethod string-a-or-an ((string string))
+  (let ((length (length string)))
+    (when (zerop length)
+      (return-from string-a-or-an ""))
+    (let ((char (char string 0)))
+      (when (ascii-digit-char-p char)        ; pronounce leading digits number
+        (let ((spoken (pronounce-string string)))
+          ;; The upstream identity method would recurse forever.
+          (when (equal spoken string)
+            (error "No pronunciation for leading digits in ~S." string))
+          (return-from string-a-or-an (string-a-or-an spoken))))
+      (flet ((find-char (chars char)
+               (find char chars :test #'ascii-char-equal)))
+        (cond ((or (ascii-string-equal string "one")
+                   (and (>= length 4) (ascii-string-equal string "one " :end1 4)))
+               "a ")
+              ((or (= length 1)
+                   ; "an x", but "a xylophone"
+                   ; "an fff", but "a frog"
+                   (not (string-search-set string "aeiou"))
+                   ; "an xl400", but "a xylophone"
+                   (string-search-set string "0123456789"))
+               (if (find-char "aefhilmnorsx" char) "an " "a "))
+              ((or (find-char "aio" char)
+                   ; "an egg", but "a eunich"
+                   (and (ascii-char-equal char #\e)
+                        (not (ascii-string-equal string "eu" :end1 2)))
+                   ; "an umbrella", but "a unicorn"
+                   ; "a uniform", but "an uninformed ..."
+                   ; And of course, "a unix"
+                   (and (ascii-char-equal char #\u)
+                        (not (and (>= length 3)
+                                  (ascii-string-equal string "uni" :end1 3)
+                                  (or (< length 5)
+                                      ; Treat "y" as a vowel here, e.g., "unicycle"
+                                      (not (find-char "bcdfghjklmnpqrstvwxz" (char string 4))))))))
+               "an ")
+              (t "a "))))))
 
 ;--- Implement this sometime!
-(defmethod pronounce-string
-    ((string <byte-string>)) (declare (dylan-results (new-string <byte-string>)))
+(defmethod pronounce-string ((string string))
   string)
 
 ; Find any of the given characters within a string
 (defmethod string-search-set
-    ((string <byte-string>) (char-set <sequence>)
-     &key :start (_start <integer> 0) :end (_end <integer> (size string))
-          (from-end? <boolean> nil) (test char-equal?))
- (declare (dylan-results (index (false-or <integer>))))
-  (range-check string (size string) _start _end)
-  (block return
-    (let ((set-length (size char-set))) (declare (dylan-type set-length <integer>)))
-    (without-bounds-checks
-      (cond (from-end?
-        (loop for i :: <integer> = _end - 1 then i - 1 ,
-             :until i < _start do
-          (let ((char (aref string i))) (declare (dylan-type char <byte-character>)))
-          (loop for j :: <integer> = 0 then j + 1 ,
-               :until j >= set-length do
-            (when (test char (aref char-set j))
-              (return i))
-          finally nil)
-        finally nil))
-      (t
-        (loop for i :: <integer> = _start then i + 1 ,
-             :until i >= _end do
-          (let ((char (aref string i))) (declare (dylan-type char <byte-character>)))
-          (loop for j :: <integer> = 0 then j + 1 ,
-               :until j >= set-length do
-            (when (test char (aref char-set j))
-              (return i))
-          finally nil)
-        finally nil))))))
+    ((string string) (char-set sequence)
+     &key (start 0) (end (length string)) (from-end nil) (test #'ascii-char-equal))
+  (range-check string (length string) start end)
+  (position-if (lambda (char)
+                 (some (lambda (candidate) (funcall test char candidate)) char-set))
+               string :start start :end end :from-end from-end))

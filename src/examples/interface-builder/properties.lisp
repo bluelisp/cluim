@@ -5,120 +5,89 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-frame <model-property-frame> <dialog-frame>
-  slot dialog-model :: <model-object> ,
-    :required-init-keyword :model
-  pane (dialog-name-field frame)
-    (make <text-field>
-         :value (model-name (dialog-model frame)))
-  pane (dialog-label-field frame)
-    (make <text-field>
-         :value (model-label (dialog-model frame)))
-  pane (dialog-general-page frame)
-    (make <table-layout>
-         :columns 2
-         :x-alignment (vector :|right| :|left|)
-         :children (make-property-gadgets frame))
-  pane (dialog-property-page frame)
-    (make <tab-control>
-         :pages (vector (make <tab-control-page>
-                            :label "General"
-                            :child (dialog-general-page frame))))
-  (layout frame)
-    (dialog-property-page frame)
-  keyword (equal :title "Properties"))
 
-(defmethod make-property-gadgets
-    ((dialog <model-property-frame>)) (declare (dylan-results (children <sequence>)))
-  (let ((children (make <stretchy-vector>))) (declare (dylan-type children <stretchy-object-vector>)))
-  (let ((model (dialog-model dialog))))
-  (loop for type :: <string> in model . model-property-types do
-    (add! children (make-label-for-property-type dialog type))
-    (add! children (make-gadget-for-property-type dialog type)))
-  children)
+(in-package #:cluim.interface-builder)
 
-(defmethod model-property-types
-    ((model <model-object>)) (declare (dylan-results (types <sequence>)))
-  (vector "Name"))
+(define-frame model-property-frame (dialog-frame)
+  (dialog-model :initarg :model :reader dialog-model)
+  (:pane (dialog-general-page frame)
+    (make-instance 'table-layout :columns 2 :spacing 5
+                   :children (make-property-gadgets frame)))
+  (:pane (dialog-property-page frame)
+    (make-instance 'tab-control
+                   :pages (list (make-instance 'tab-control-page :label "General"
+                                               :child (dialog-general-page frame)))))
+  (:layout (frame) (dialog-property-page frame))
+  (:default-initargs :title "Properties"))
 
-(defmethod model-property-types
-    ((model <model-frame>)) (declare (dylan-results (types <sequence>)))
-  (concatenate (next-method) (vector "Module" "Superclasses" "Title")))
+(defun make-property-gadgets (dialog)
+  (loop for type in (model-property-types (dialog-model dialog))
+        append (list (make-label-for-property-type type) (make-gadget-for-property-type type))))
 
-(defmethod model-property-types
-    ((model <model-gadget>)) (declare (dylan-results (types <sequence>)))
-  (concatenate (next-method) (vector "Label")))
+(defgeneric model-property-types (model))
 
-(defmethod make-label-for-property-type
-    ((dialog <model-property-frame>) (type <string>))
- (declare (dylan-results (label <label>)))
-  (make <label> :label (format-to-string "%s:" type)))
+(defmethod model-property-types ((model model-object)) '("Name"))
 
-(defmethod make-gadget-for-property-type
-    ((dialog <model-property-frame>) (type <string>))
- (declare (dylan-results (gadget <text-field>)))
-  (let ((id (as <symbol> type))))
-  (make <text-field> :id id))
+(defmethod model-property-types ((model model-frame))
+  (append (call-next-method) '("Module" "Superclasses" "Title")))
 
-(defmethod gadget-for-property-type
-    ((dialog <model-property-frame>) (type <string>))
- (declare (dylan-results (gadget (false-or <gadget>))))
-  (let ((children (sheet-children (dialog-general-page dialog)))))
-  (let ((id (as <symbol> type))))
-  (block return
-    (loop for child in children do
-      (cond ((eq (gadget-id child) id)
-        (return child))))
-    nil))
+(defmethod model-property-types ((model model-gadget))
+  (append (call-next-method) '("Label")))
 
-(defmethod show-model-properties
-    ((model <model-object>) &key (owner (error "Owner not supplied!")))
- (declare (dylan-results (updated? <boolean>)))
-  (let ((dialog (make <model-property-frame> :model model :owner owner))))
-  (update-property-gadgets dialog model)
-  (cond ((start-frame dialog)
-    (set-model-properties dialog model)
-    t)))
+(defun make-label-for-property-type (type)
+  (make-instance 'label :label (format nil "~A:" type)))
 
-(defmethod update-property-gadgets
-    ((dialog <model-property-frame>) (model <model-object>)) (declare (dylan-results))
-  (let ((gadget (gadget-for-property-type dialog "Name"))))
-  (setf (gadget-value gadget) (or (model-name model) "")))
+(defun make-gadget-for-property-type (type)
+  (make-instance 'text-field :id type :width 200))
 
-(defmethod update-property-gadgets
-    ((dialog <model-property-frame>) (model <model-frame>)) (declare (dylan-results))
-  (next-method)
-  (let ((gadget (gadget-for-property-type dialog "Module"))))
-  (setf (gadget-value gadget) (model-module-name model))
-  (let ((gadget (gadget-for-property-type dialog "Title"))))
-  (setf (gadget-value gadget) (model-title model))
-  (let ((gadget (gadget-for-property-type dialog "Superclasses"))))
-  (setf (gadget-value gadget) (model-superclasses model)))
+(defun gadget-for-property-type (dialog type)
+  (find type (sheet-children (dialog-general-page dialog)) :test #'equal
+        :key (lambda (child) (when (typep child 'basic-gadget) (gadget-id child)))))
 
-(defmethod update-property-gadgets
-    ((dialog <model-property-frame>) (model <model-gadget>)) (declare (dylan-results))
-  (next-method)
-  (let ((gadget (gadget-for-property-type dialog "Label"))))
-  (setf (gadget-value gadget) (or (model-label model) "")))
+(defun property-value (dialog type)
+  (gadget-value (gadget-for-property-type dialog type)))
 
-(defmethod set-model-properties
-    ((dialog <model-property-frame>) (model <model-object>)) (declare (dylan-results))
-  (let ((name (gadget-value (gadget-for-property-type dialog "Name")))))
-  (setf (model-name model) (and (not (empty? name)) name)))
+(defun (setf property-value) (value dialog type)
+  (setf (gadget-value (gadget-for-property-type dialog type)) (or value "")))
 
-(defmethod set-model-properties
-    ((dialog <model-property-frame>) (model <model-frame>)) (declare (dylan-results))
-  (next-method)
-  (let ((module (gadget-value (gadget-for-property-type dialog "Module")))))
-  (setf (model-module-name model) module)
-  (let ((title (gadget-value (gadget-for-property-type dialog "Title")))))
-  (setf (model-title model) title)
-  (let ((superclasses (gadget-value (gadget-for-property-type dialog "Superclasses")))))
-  (setf (model-superclasses model) superclasses))
+(defun show-model-properties (model &key owner)
+  (let ((dialog (make-instance 'model-property-frame :model model :owner owner)))
+    (update-property-gadgets dialog model)
+    (when (start-frame dialog :port (frame-port owner))
+      (set-model-properties dialog model)
+      t)))
 
-(defmethod set-model-properties
-    ((dialog <model-property-frame>) (model <model-gadget>)) (declare (dylan-results))
-  (next-method)
-  (let ((label (gadget-value (gadget-for-property-type dialog "Label")))))
-  (setf (model-label model) (and (not (empty? label)) label)))
+(defgeneric update-property-gadgets (dialog model))
 
+(defmethod update-property-gadgets (dialog (model model-object))
+  (setf (property-value dialog "Name") (model-name model)))
+
+(defmethod update-property-gadgets (dialog (model model-frame))
+  (call-next-method)
+  (setf (property-value dialog "Module") (model-module-name model)
+        (property-value dialog "Title") (model-title model)
+        (property-value dialog "Superclasses") (model-superclasses model)))
+
+(defmethod update-property-gadgets (dialog (model model-gadget))
+  (call-next-method)
+  (setf (property-value dialog "Label") (model-label model)))
+
+(defgeneric set-model-properties (dialog model))
+
+(defmethod set-model-properties (dialog (model model-object))
+  (let ((name (property-value dialog "Name")))
+    (setf (model-name model) (unless (zerop (length name)) name))
+    (when (and (model-name model) (typep model 'model-sheet))
+      (use-name (model-name-generator (find-model-frame model)) name))))
+
+(defmethod set-model-properties (dialog (model model-frame))
+  (call-next-method)
+  (let ((module (property-value dialog "Module"))
+        (superclasses (property-value dialog "Superclasses")))
+    (unless (zerop (length module)) (setf (model-module-name model) module))
+    (unless (zerop (length superclasses)) (setf (model-superclasses model) superclasses))
+    (setf (model-title model) (property-value dialog "Title"))))
+
+(defmethod set-model-properties (dialog (model model-gadget))
+  (call-next-method)
+  (setf (model-label model) (property-value dialog "Label")))

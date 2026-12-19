@@ -5,30 +5,38 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim.reference-tests)
+
 ;/ Transform constant tests
 
-(define-test test-$identity-transform
+(declaim (ftype function test-transform-position check-transform-box))
+
+(defun test-$identity-transform ()
+  (check-true "$identity-transform is a transform" (typep +identity-transform+ 'transform))
+  (check-equal "identity components" (multiple-value-list (transform-components +identity-transform+))
+               '(1 0 0 1 0 0))
   (test-transform-position
-    "Identity transform" $identity-transform 10 20 10 20)
+    "Identity transform" +identity-transform+ 10 20 10 20)
   (check-transform-box
-    "Identity transform" $identity-transform
+    "Identity transform" +identity-transform+
      0 10 100 200
      0 10 100 200))
 
 
 ;/ Transform test suites
 
-(defconstant *translate-up-10+10* (make-translation-transform +10 +10))
-(defconstant *translate-down-10+10* (make-translation-transform -10 -10))
+(defparameter *translate-up-10+10* (make-translation-transform +10 +10))
+(defparameter *translate-down-10+10* (make-translation-transform -10 -10))
 
-(defconstant *scale-up-4x4* (make-scaling-transform 4 4))
-(defconstant *scale-down-4x4* (make-scaling-transform 0.25 0.25))
+(defparameter *scale-up-4x4* (make-scaling-transform 4 4))
+(defparameter *scale-down-4x4* (make-scaling-transform 0.25 0.25))
 
-(defconstant *rotate-up-1/4* (make-rotation-transform +0.25))
-(defconstant *rotate-down-1/4* (make-rotation-transform -0.25))
+(defparameter *rotate-up-1/4* (make-rotation-transform +0.25))
+(defparameter *rotate-down-1/4* (make-rotation-transform -0.25))
 
 
-(defconstant *transforms-to-invert* (list (list $identity-transform $identity-transform)
+(defparameter *transforms-to-invert* (list (list +identity-transform+ +identity-transform+)
          (list *translate-up-10+10* *translate-down-10+10*)
          (list *scale-up-4x4* *scale-down-4x4*)
          (list *rotate-up-1/4* *rotate-down-1/4*)))
@@ -37,39 +45,36 @@
   (/ (floor (* component 10000)) 10000.0))
 
 (defmethod normalize-transform (transform)
-  (multiple-value-bind (mxx mxy myx myy tx ty) (transform-components transform))
-  (make-transform (normalize-transform-component mxx)
-                 (normalize-transform-component mxy)
-                 (normalize-transform-component myx)
-                 (normalize-transform-component myy)
-                 (normalize-transform-component tx)
-                 (normalize-transform-component ty)))
+  (multiple-value-bind (mxx mxy myx myy tx ty) (transform-components transform)
+    (make-transform (normalize-transform-component mxx)
+                    (normalize-transform-component mxy)
+                    (normalize-transform-component myx)
+                    (normalize-transform-component myy)
+                    (normalize-transform-component tx)
+                    (normalize-transform-component ty))))
 
 (defmethod test-invert-transform (tr1 tr2)
-  (check-true (format-to-string "invert-transform(%=) = transform(%=)"
+  (check-true (format nil "invert-transform(~S) = transform(~S)"
                                (printable-value tr1) (printable-value tr2))
              (transform-equal (normalize-transform (invert-transform tr1))
                              (normalize-transform tr2))))
 
-(define-test invert-transforms-test
-  (loop for elt in *transforms-to-invert* do
-    (let ((tr1 (aref elt 0))))
-    (let ((tr2 (aref elt 1))))
+(defun invert-transforms-test ()
+  (loop for (tr1 tr2) in *transforms-to-invert* do
     (test-invert-transform tr1 tr2)
     (unless (eq tr1 tr2)
       (test-invert-transform tr2 tr1))))
 
 
 (defmethod check-transform-box
-    ((name <string>) (transform <transform>)
-     (l1 <real>) (t1 <real>) (r1 <real>) (b1 <real>)
-     (l2 <real>) (t2 <real>) (r2 <real>) (b2 <real>)) (declare (dylan-results))
-  (check-true (format-to-string "%s transform-box" name)
-             (progn
-               (multiple-value-bind (left top right bottom) (transform-box transform l1 t1 r1 b1))
-               (and (and (and (equal left l2) (equal top t2)) (equal right r2)) (equal bottom b2)))))
+    ((name string) (transform transform)
+     (l1 real) (t1 real) (r1 real) (b1 real)
+     (l2 real) (t2 real) (r2 real) (b2 real))
+  (check-equal (format nil "~A transform-box" name)
+               (multiple-value-list (transform-box transform l1 t1 r1 b1))
+               (list l2 t2 r2 b2)))
 
-(define-test transform-box-test
+(defun transform-box-test ()
   (check-transform-box
     "Translation transform" (make-translation-transform 10 20)
      0 10 100 200
@@ -85,7 +90,7 @@
      0 -180 100 10))
 
 
-(defconstant *transform-position-tests* (list (list (make-translation-transform 10 10)
+(defparameter *transform-position-tests* (list (list (make-translation-transform 10 10)
               (make-point 0 0) (make-point 10 10))
          (list (make-scaling-transform 10 10)
               (make-point 10 10) (make-point 100 100))
@@ -93,55 +98,61 @@
               (make-point 20 10) (make-point 0 10))))
 
 (defmethod printable-value
-    ((transform <transform>)) (declare (dylan-results (string <string>)))
-  (format-to-string "%=" transform))
+    ((transform transform))
+  (format nil "~S" transform))
 
 (defun test-transform-position
-    ((name <string>) (transform <transform>)
-     (start-x <real>) (start-y <real>)
-     (end-x <real>) (end-y <real>)) (declare (dylan-results))
-  (multiple-value-bind (new-x new-y) (transform-position transform start-x start-y))
-  (check-true (format-to-string "%s of %d, %d" name start-x start-y)
-             (and (equal new-x end-x) (equal new-y end-y))))
+    (name transform start-x start-y end-x end-y)
+  (check-equal (format nil "~A of ~D, ~D" name start-x start-y)
+               (multiple-value-list (transform-position transform start-x start-y))
+               (list end-x end-y)))
 
 (defmethod transform-position-test-ok? (data)
-  (let ((transform (aref data 0))))
-  (let ((start-point (aref data 1))))
-  (let ((end-point (aref data 2))))
-  (let ((test-name (format-to-string "Transform %s" (printable-value transform)))))
-  (test-transform-position test-name transform
-                          (point-x start-point) (point-y start-point)
-                          (point-x end-point) (point-y end-point)))
+  (destructuring-bind (transform start-point end-point) data
+    (let ((test-name (format nil "Transform ~A" (printable-value transform))))
+      (test-transform-position test-name transform
+                               (point-x start-point) (point-y start-point)
+                               (point-x end-point) (point-y end-point)))))
 
-(define-test transform-position-test
+(defun transform-position-test ()
   (loop for test in *transform-position-tests* do
     (transform-position-test-ok? test)))
 
 
 ;/ Sheet delta transforms
 
-(define-test sheet-delta-transform-test
-  (let ((sheet (make-test-pane <simple-pane> :x 50 :y 100))))
-  (let ((first-parent (make-test-pane <pinboard-layout>
-                     :children (vector sheet)
-                     :x 200 :y 300))))
-  (let ((second-parent (make-test-pane <pinboard-layout>
-                     :children (vector first-parent)))))
-  (check-equal "Sheet delta transform identity"
-              (sheet-delta-transform sheet sheet)
-              $identity-transform)
-  (check-equal "Sheet delta transform identity"
-              (sheet-delta-transform sheet first-parent)
-              (make-translation-transform 50 100))
-  (check-equal "Sheet delta transform one-level"
-              (sheet-delta-transform sheet second-parent)
-              (make-translation-transform 250 400)))
+(defun sheet-delta-transform-test ()
+  (let ((sheet (make-instance 'sheet))
+        (first-parent (make-instance 'multiple-child-mixin))
+        (second-parent (make-instance 'multiple-child-mixin)))
+    (add-child second-parent first-parent)
+    (add-child first-parent sheet)
+    (set-sheet-position first-parent 200 300)
+    (set-sheet-position sheet 50 100)
+    (check-true "sheet parent" (eq (sheet-parent sheet) first-parent))
+    (check-true "sheet grandparent" (eq (sheet-parent first-parent) second-parent))
+    (check-equal "Sheet delta transform identity"
+                 (sheet-delta-transform sheet sheet)
+                 +identity-transform+)
+    (check-equal "Sheet delta transform identity"
+                 (sheet-delta-transform sheet first-parent)
+                 (make-translation-transform 50 100))
+    (check-equal "Sheet delta transform one-level"
+                 (sheet-delta-transform sheet second-parent)
+                 (make-translation-transform 250 400))))
 
 
 ;/ Define the transforms test suite
 
-(define-suite duim-transforms-suite
-  test invert-transforms-test
-  test transform-box-test
-  test transform-position-test
-  test sheet-delta-transform-test)
+(defun duim-transforms-suite ()
+  (test-$identity-transform)
+  (invert-transforms-test)
+  (transform-box-test)
+  (transform-position-test)
+  (sheet-delta-transform-test))
+
+(defun run-tests ()
+  (duim-geometry-suite)
+  (duim-regions-suite)
+  (duim-transforms-suite)
+  t)

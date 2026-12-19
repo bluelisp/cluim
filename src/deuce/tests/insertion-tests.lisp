@@ -5,176 +5,56 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-; -=- Auxiliary definitions -=-
 
-(defconstant $insertion-line-indices (vector 0 1 2) (declare (dylan-type $insertion-line-indices <simple-object-vector>)))
+(in-package #:cluim.deuce-tests)
 
-(defconstant $insertion-indices (vector
-      (pair -1 "before start")
-       (pair 0 "at start")
-       (pair 3 "in middle")
-       (pair 6 "at end")
-       (pair 7 "after end")) (declare (dylan-type $insertion-indices <simple-object-vector>)))
+(defun test-insertion ()
+  (let ((source (fixture)))
+    (dolist (object (append (list #\Newline #\X)
+                            (mapcar (lambda (s) (format nil s))
+                                    '("" "~%" "ABC" "~%ABC" "A~%BC" "ABC~%" "A~%B~%C~%" "A~%~%~%BC"))
+                            (fixture-intervals (make-buffer :text source))))
+      (let ((text (if (typep object 'interval) (interval-text object) (string object))))
+        (dotimes (row 3)
+          (dolist (column '(-1 0 3 6 7))
+            (let ((b (make-buffer :text source)) (offset (+ (* row 7) column)))
+              (if (<= 0 column 6)
+                  (let* ((p (at b row column)) (marker (copy-bp p :moving t))
+                         (end (insert! p object)))
+                    (assert (bp= marker end))
+                    (assert (string= text (interval-text (make-interval p end))))
+                    (check-buffer b (concatenate 'string (subseq source 0 offset) text (subseq source offset)))
+                    (undo! b) (check-buffer b source))
+                  (expect-error (insert! (at b row column) object))))))))))
 
-(defconstant $insert-results-format (vector
-      "%sLine 1
-Line 2
-Line 3
-Line 4
-Line 5"
-       "Lin%se 1
-Line 2
-Line 3
-Line 4
-Line 5"
-       "Line 1%s
-Line 2
-Line 3
-Line 4
-Line 5"
-       "Line 1
-%sLine 2
-Line 3
-Line 4
-Line 5"
-       "Line 1
-Lin%se 2
-Line 3
-Line 4
-Line 5"
-       "Line 1
-Line 2%s
-Line 3
-Line 4
-Line 5"
-       "Line 1
-Line 2
-%sLine 3
-Line 4
-Line 5"
-       "Line 1
-Line 2
-Lin%se 3
-Line 4
-Line 5"
-       "Line 1
-Line 2
-Line 3%s
-Line 4
-Line 5"))
+(defun test-shared-interval-insertion ()
+  (let* ((buffer (make-buffer :sections (section-fixture)))
+         (range (make-interval (at buffer 2 4) (at buffer 4 3)))
+         (cursor (copy-bp (at buffer 3 2) :moving t))
+         (offset (bp->char-index cursor))
+         (text (interval-text range)))
+    (insert! cursor range)
+    (check-buffer buffer (concatenate 'string (subseq (fixture) 0 offset) text (subseq (fixture) offset)))
+    (assert (bp= cursor (char-index->bp buffer (+ offset (length text)))))
+    (undo! buffer)
+    (check-buffer buffer (fixture))))
 
-(defun make-result-vector ((str <string>)) (declare (dylan-results (results <vector>)))
-  (map (rcurry format-to-string str) $insert-results-format))
+(defun test-diagram-insertion ()
+  (let* ((buffer (diagram-fixture))
+         (line (buffer-line buffer 1))
+         (point (copy-bp (line-start line) :moving t))
+         (end (insert! point (format nil "new~%text"))))
+    (assert (char= #\t (char (line-contents (bp-line end)) 0)))
+    (assert (= 4 (bp-index end)))
+    (assert (and (eq line (buffer-line buffer 3)) (eq line (bp-line point))))
+    (assert (string= (format nil "first~%new~%text~%~%second~%") (buffer-text buffer)))
+    (assert (undo! buffer))
+    (assert (and (eq line (buffer-line buffer 1)) (eq line (bp-line point))))
+    (assert (redo! buffer))
+    (assert (and (eq line (buffer-line buffer 3)) (eq line (bp-line point))))
+    (expect-error (delete! (make-interval (line-start line) (at buffer 4 0))))))
 
-(defconstant $insert-into-line-characters (vector "
-" "X"))
-
-(defconstant $insert-into-line-strings (vector
-      "" "
-" "ABC" "
-ABC" "A
-BC" "ABC
-" "A
-B
-C
-" "A
-
-
-BC"))
-
-
-; -=- Tests and Suites -=-
-
-; ---*** This _doesn't_ test that moving BPs get moved correctly :-(
-; I'm not sure that we can easily check they get moved to the right
-; place, but we _could_ at least check that they're on a line in the
-; buffer and at a valid index for that line.  Could also check that
-; node-{start,end}-bps are indeed at the start/end of lines which
-; have no line-{previous,next}.
-
-(defun test-insert!
-    ((thing (type-union <character> <string> <interval>))
-     (results <vector>))
- (declare (dylan-results))
-  (let ((result-index 0)) (declare (dylan-type result-index <integer>)))
-  (let ((thing-without-newlines (dylan-select thing . object-class
-        <character> => (cond ((eq thing #\Newline) #\N) (t thing))
-        <string> =>
-          (map (lambda (c) (cond ((eq c #\Newline) #\N) (t c))) thing)
-        otherwise => thing))))
-  (let ((check-message (format-to-string "Insert %=" thing))))
-  (loop for line-index :: <integer> in $insertion-line-indices do
-    (let ((check-message (format-to-string
-          "%s at line %=" check-message line-index))))
-    (loop for idx :: <pair> in $insertion-indices do
-      (multiple-value-bind (index index-description) (values (head idx) (tail idx)))
-      (let ((check-message (format-to-string
-            "%s, %s" check-message index-description))))
-      (reset-testing-buffer-state)
-      (dynamic-bind (equal *buffer* *testing-buffer*)
-        ; Get the "line-index"th line in the buffer.  We can't just
-        ; iterate over a collection of *line1-{1,2,3}*, as these
-        ; global variables get rebound every time the buffer state is
-        ; reset.
-        (let ((buffer-lines (testing-lines))) (declare (dylan-type buffer-lines <vector>)))
-        (let ((insertion-lines (vector (aref buffer-lines 0) (aref buffer-lines 1) (aref buffer-lines 2)))) (declare (dylan-type insertion-lines <vector>)))
-        (let ((line (aref insertion-lines line-index))) (declare (dylan-type line <text-line>)))
-        ; Check contents after insertion (or check for <error>).
-        (cond ((or (equal index -1) (equal index 7))
-          (check-condition
-            check-message
-             <error>
-             (insert! (make-bp line index) thing)))
-        (t
-          (insert! (make-bp line index) thing)
-          (check-equal
-            check-message
-             (as <string> *buffer*)
-             (aref results result-index))
-          (setf result-index (+ result-index 1))))
-        (funcall ; Check buffer structure.
-        check-true
-          "Buffer line link structure okay after insertion"
-           (eq (last-line-from
-             (first buffer-lines) :in-buffer? t) (last buffer-lines)))
-        (funcall ; If the following fails, you can add ", verbose?: #t" after
-        ; "*buffer*" below to get some useful(?) diagnostics.
-        check-true
-          "Buffer BPs okay after insertion"
-           (check-buffer-bps *buffer*))))))
-
-(define-test insert-character-into-line-test
-    :expected-to-fail-reason "https://github.com/dylan-lang/opendylan/issues/1295"
-  (loop for str-index from 0 below size ($insert-into-line-characters) do
-    (let ((char-str (aref $insert-into-line-characters str-index))) (declare (dylan-type char-str <string>)))
-    (let ((results (make-result-vector char-str))))
-    (funcall ; Note the extra "[0]" here, as compared with the next test.
-    ; It extracts the first <character> from a <string>.
-    test-insert! (aref char-str 0) results)))
-
-(define-test insert-string-into-line-test
-    :expected-to-fail-reason "https://github.com/dylan-lang/opendylan/issues/1295"
-  (loop for str-index from 0 below size ($insert-into-line-strings) do
-    (let ((string (aref $insert-into-line-strings str-index))) (declare (dylan-type string <string>)))
-    (let ((results (make-result-vector string))) (declare (dylan-type results <vector>)))
-    (test-insert! string results)))
-
-
-(define-test insert-interval-test
-    :expected-to-fail-reason "https://github.com/dylan-lang/opendylan/issues/1295"
-  (let ((intervals (vector))) (declare (dylan-type intervals <vector>)))
-
-  (reset-testing-buffer-state)
-  (dynamic-bind (equal *buffer* *testing-buffer*)
-    (setf intervals (map copy-interval (testing-intervals))))
-
-  (loop for interval in intervals do
-    (test-insert! interval (make-result-vector (as <string> interval)))))
-
-(define-suite insertion-suite
-  test insert-character-into-line-test
-  test insert-string-into-line-test
-  test insert-interval-test)
+;;; Notes from the original test fixtures.
 
 #|
 
@@ -235,3 +115,22 @@ insert-moving!
     the original argument)?
 
 |#
+; -=- Auxiliary definitions -=-
+; -=- Tests and Suites -=-
+; ---*** This _doesn't_ test that moving BPs get moved correctly :-(
+; I'm not sure that we can easily check they get moved to the right
+; place, but we _could_ at least check that they're on a line in the
+; buffer and at a valid index for that line.  Could also check that
+; node-{start,end}-bps are indeed at the start/end of lines which
+; have no line-{previous,next}.
+; Get the "line-index"th line in the buffer.  We can't just
+; iterate over a collection of *line1-{1,2,3}*, as these
+; global variables get rebound every time the buffer state is
+; reset.
+; Check contents after insertion (or check for <error>).
+; Check buffer structure.
+; If the following fails, you can add ", verbose?: #t" after
+; "*buffer*" below to get some useful(?) diagnostics.
+; Note the extra "[0]" here, as compared with the next test.
+; It extracts the first <character> from a <string>.
+; the string "\n"; and

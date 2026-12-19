@@ -5,36 +5,39 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim.tetris)
+
 ; this is the main body of the program
 
-(defun main () (declare (dylan-results))
+; The tick loop sends one tick at a time. The interval between ticks
+; is board.speed. Scheduling the next tick after completing the current
+; one prevents a backlog when the frame thread is busy.
+(defun start-tick-timer (frame)
+  (unless (or (tick-timer frame) (finished-p (game frame)))
+    (setf (tick-timer frame)
+          (call-after-port-delay (frame-port frame) (tick-interval (game frame))
+                                 (lambda ()
+                                   (setf (tick-timer frame) nil)
+                                   (act (game-pane frame) :tick)
+                                   (start-tick-timer frame))))))
 
+(defmethod handle-event ((frame game-frame) (event cluim::frame-mapped-event))
+  (declare (ignore event))
+  (start-tick-timer frame))
+
+(defmethod cluim::note-frame-unmapped :before (manager (frame game-frame))
+  (declare (ignore manager))
+  (when (tick-timer frame)
+    (funcall (tick-timer frame))
+    (setf (tick-timer frame) nil)))
+
+(defun main (&key port)
   ; create a game of tetris
+  (let* ((board (make-instance 'board :width 10 :height 30))
+         ; and a frame to display it
+         (frame (make-instance 'game-frame :game board)))
+    (if port (start-frame frame :port port) (start-frame frame))
+    frame))
 
-  (let ((board (make <board> :width 10 :height 30))))
-
-  ; and a frame to display it
-
-  (let ((frame (make <game-frame> :game board))))
-
-  ; the tick-loop method sends "tick" actions to the frame. The interval
-  ; between ticks is board.speed, and a tick will only be sent if the frame
-  ; is ready for it. This simple semaphore prevents a backlog of ticks from
-  ; accumulating when the frame thread is busy (for example when the user is
-  ; looking at the menus).
-
-  (local (local-method tick-loop () (declare (dylan-results))
-          (loop while t do
-            (sleep (speed board))
-            (cond ((ready-for-tick frame)
-              (setf (ready-for-tick frame) nil)
-              (call-in-frame frame act (game-pane frame) :|tick|))))))
-
-  (funcall ; start a new thread to send the tick actions
-
-  make <thread> :name "ticker" :function tick-loop)
-  (start-frame frame))
-
-(progn
-  (main))
-
+;; Invoke MAIN explicitly from the launcher or REPL.

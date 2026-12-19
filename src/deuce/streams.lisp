@@ -5,295 +5,192 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim.deuce)
+
 ;/ Interval streams
 
-(defclass <interval-stream>
-    (<positionable-stream>
-     <basic-stream>) ((dylan-slot                ; needed for ensure-readable, etc.
-  sealed constant slot %start-bp :: <basic-bp> ,
-    :required-init-keyword :start-bp) (dylan-slot
-  sealed constant slot %end-bp :: <basic-bp> ,
-    :required-init-keyword :end-bp) (dylan-slot
-  sealed constant slot %buffer :: <basic-buffer> ,
-    :required-init-keyword :buffer) (dylan-slot
-  sealed slot %current-position :: <basic-bp>)) (declare (dylan-modifiers sealed)))
-
-(defclass <repainting-interval-stream> (<interval-stream>) ((dylan-slot
-  sealed constant slot %window :: <window> , :required-init-keyword :window)) (declare (dylan-modifiers sealed)))
-
-(define-domain make sealed singleton (<interval-stream>))
-(define-domain initialize sealed <interval-stream>)
-
-(define-domain make sealed singleton (<repainting-interval-stream>))
-(define-domain initialize sealed <repainting-interval-stream>)
-
-(defmethod make
-    ((class (eql <interval-stream>)) &rest initargs
-     &key buffer interval direction &allow-other-keys) (declare (dylan-modifiers sealed))
- (declare (dylan-results (stream <interval-stream>)))
-  (ignore direction)
-  (multiple-value-bind (start-bp end-bp) (values (interval-start-bp (or buffer interval)) (interval-end-bp (or buffer interval))))
-  (let ((buffer (or buffer
-      (dylan-select interval by instance?
-          <buffer> => interval
-          otherwise => (bp-buffer start-bp))))))
-  (with-keywords-removed (equal initargs initargs) (vector :interval)
-    (apply next-method class
-          :start-bp start-bp :end-bp end-bp
-          :buffer buffer initargs)))
-
-(defmethod make
-    ((class (eql <repainting-interval-stream>)) &rest initargs
-     &key buffer interval direction window &allow-other-keys) (declare (dylan-modifiers sealed))
- (declare (dylan-results (stream <interval-stream>)))
-  (ignore direction)
-  (multiple-value-bind (start-bp end-bp) (values (interval-start-bp (or buffer interval)) (interval-end-bp (or buffer interval))))
-  (let ((buffer (or buffer
-      (dylan-select interval by instance?
-          <buffer> => interval
-          otherwise => (bp-buffer start-bp))))))
-  (with-keywords-removed (equal initargs initargs) (vector :interval)
-    (apply next-method class
-          :start-bp start-bp :end-bp end-bp
-          :buffer buffer :window window initargs)))
-
-(defmethod initialize
-    ((stream <interval-stream>) &key interval direction) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (ignore interval)
-  (next-method)
-  (dylan-select direction
-    :|input| =>
-      (setf (%current-position stream) (copy-bp (%start-bp stream)))
-    :|output| , :|input-output| =>
-      (setf (%current-position stream) (copy-bp (%end-bp stream)))))
-
+; needed for ensure-readable, etc.
+;;; CL string streams provide the character stream protocol on both supported
+;;; Lisps. Input reads from a snapshot. Output commits as one edit at normal exit.
 
 ;/ Readable stream protocol
 
-(defmethod read-element
-    ((stream <interval-stream>)
-     &key (on-end-of-stream $unsupplied)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (char <object>)))
-  (ensure-readable stream)
-  (let ((bp (%current-position stream))) (declare (dylan-type bp <basic-bp>)))
-  (cond ((equal bp (%end-bp stream))
-    (end-of-stream-value stream on-end-of-stream))
-  (t
-    (let ((char (bp-character bp))))
-    (increment-bp! bp)
-    char)))
+(defun make-interval-input-stream (interval)
+  (make-string-input-stream (interval-text interval)))
 
-(defmethod unread-element
-    ((stream <interval-stream>) (char <object>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (char <object>)))
-  (ensure-readable stream)
-  (let ((bp (%current-position stream))) (declare (dylan-type bp <basic-bp>)))
-  (unless (equal bp (%start-bp stream))
-    (decrement-bp! bp))
-  char)
-
-(defmethod peek
-    ((stream <interval-stream>)
-     &key (on-end-of-stream $unsupplied)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (char <object>)))
-  (ensure-readable stream)
-  (let ((bp (%current-position stream))) (declare (dylan-type bp <basic-bp>)))
-  (cond ((equal bp (%end-bp stream))
-    (end-of-stream-value stream on-end-of-stream))
-  (t
-    (let ((char (bp-character bp))))
-    char)))
-
-(defmethod read
-    ((stream <interval-stream>) (n <integer>)
-     &key (on-end-of-stream $unsupplied)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (string-or-eof <object>)))
-  (ensure-readable stream)
-  (let ((bp1 (%current-position stream))) (declare (dylan-type bp1 <basic-bp>)))
-  (let ((bp2 (move-over-characters bp1 n :fixup? nil))) (declare (dylan-type bp2 <basic-bp>)))
-  (let ((interval (and bp2 (make-interval bp1 bp2 :in-order? t)))))
-  (let ((n-read (and bp2 (count-characters interval)))))
-  (when n-read
-    (move-bp! bp1 (bp-line bp2) (bp-index bp2)))
-  (cond ((and n-read (>= n-read n))
-    (as <byte-string> interval))
-  (t
-    (cond ((unsupplied? on-end-of-stream)
-      (signal (make <incomplete-read-error>
-                  :stream stream
-                  :sequence (cond (interval (as <byte-string> interval)) (t ""))
-                  :count (or n-read 0))))
-    (t
-      on-end-of-stream)))))
-
-(defmethod read-into!
-    ((stream <interval-stream>) (n <integer>) (dst <mutable-sequence>)
-     &key (start 0) (on-end-of-stream $unsupplied)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (n-read (false-or <integer>))))
-  (ensure-readable stream)
-  (let ((bp1 (%current-position stream))) (declare (dylan-type bp1 <basic-bp>)))
-  (let ((bp2 (move-over-characters bp1 n :fixup? nil))) (declare (dylan-type bp2 <basic-bp>)))
-  (let ((limit (size dst))) (declare (dylan-type limit <integer>)))
-  (let ((interval (and bp2 (make-interval bp1 bp2 :in-order? t)))))
-  (let ((n-read (and bp2 (count-characters interval)))))
-  (when n-read
-    (let ((i start)) (declare (dylan-type i <integer>)))
-    (block break
-      (do-lines (lambda (line si ei last?)
-                 (ignore last?)
-                 (let ((n (- ei si))) (declare (dylan-type n <integer>)))
-                 (copy-bytes dst i (line-contents line) si (min n limit))
-                 (inc! i n)
-                 (dec! limit n)
-                 (when (<= limit 0)
-                   (break))) interval))
-    (move-bp! bp1 (bp-line bp2) (bp-index bp2)))
-  (cond ((or (and n-read (>= n-read limit)) (supplied? on-end-of-stream))
-    n-read)
-  (t
-    (signal (make <incomplete-read-error>
-                :stream stream
-                :sequence (cond (interval (as <byte-string> interval)) (t ""))
-                :count (or n-read 0))))))
-
-(defmethod read-line
-    ((stream <interval-stream>)
-     &key (on-end-of-stream $unsupplied)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (string-or-eof <object>) (newline? <boolean>)))
-  (cond ((stream-at-end? stream)
-    (values (end-of-stream-value stream on-end-of-stream) nil))
-  (t
-    (let ((bp (%current-position stream))) (declare (dylan-type bp <basic-bp>)))
-    (let ((line (bp-line bp))))
-    (let ((index (bp-index bp))))
-    (let ((length (line-length line))))
-    (let ((contents (line-contents line))))
-    (let ((string (copy-sequence contents :start index :end length))))
-    (let ((next (line-next-in-buffer line (%buffer stream)))))
-    (cond (next
-      (move-bp! bp next 0))
-    (t
-      (move-bp! bp (bp-line (%end-bp stream)) (bp-index (%end-bp stream)))))
-    string)))
-
-(defmethod read-line-into!
-    ((stream <interval-stream>) (string <byte-string>)
-     &key (start 0) (on-end-of-stream $unsupplied) (grow? nil)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (string-or-eof <object>) (newline? <boolean>)))
-  (cond ((stream-at-end? stream)
-    (values (end-of-stream-value stream on-end-of-stream) nil))
-  (t
-    (let ((bp (%current-position stream))) (declare (dylan-type bp <basic-bp>)))
-    (let ((line (bp-line bp))))
-    (let ((index (bp-index bp))))
-    (let ((length (line-length line))))
-    (let ((contents (line-contents line))))
-    (dylan-case
-      (<= (- length index) (- (size string) start)) =>
-        (copy-bytes string start contents index (- length index))
-      grow? =>
-        (setf string (make (type-for-copy string) :size (- length index)))
-        (copy-bytes string start contents index (- length index))
-      otherwise =>
-        (copy-bytes string start contents index (- (size string) start)))
-    (let ((next (line-next-in-buffer line (%buffer stream)))))
-    (cond (next
-      (move-bp! bp next 0))
-    (t
-      (move-bp! bp (bp-line (%end-bp stream)) (bp-index (%end-bp stream)))))
-    string)))
-
-(defmethod stream-input-available?
-    ((stream <interval-stream>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (available? <boolean>)))
-  (and (not (eq (stream-direction stream) :|output|))
-  (not (stream-at-end? stream))))
-
+(defmacro with-interval-input-stream ((stream interval) &body body)
+  `(with-open-stream (,stream (make-interval-input-stream ,interval))
+     ,@body))
 
 ;/ Writable stream protocol
 
-(defmethod write-element
-    ((stream <interval-stream>) (char <object>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (ensure-writable stream)
-  (let ((bp (%current-position stream))) (declare (dylan-type bp <basic-bp>)))
-  (insert-moving! bp char))
+(defun call-with-interval-output-stream (interval function)
+  (let ((end (copy-bp (interval-end-bp interval) :moving t)))
+    (unwind-protect
+         (with-open-stream (stream (make-string-output-stream))
+           (multiple-value-prog1 (funcall function stream)
+             (insert! end (get-output-stream-string stream))))
+      (kill-bp! end))))
 
-(defmethod write-element
-    ((stream <repainting-interval-stream>) (char <object>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (next-method)
-  (funcall ; ---*** The centering argument is a hack, and doesn't belong here
-  queue-redisplay (%window stream) $display-text :centering 1)
-  (redisplay-window (%window stream)))
+(defmacro with-interval-output-stream ((stream interval) &body body)
+  `(call-with-interval-output-stream ,interval (lambda (,stream) ,@body)))
 
-(defmethod write
-    ((stream <interval-stream>) (string <byte-string>)
-     &key :start (_start <integer> 0) :end (_end <integer> (size string))) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (ensure-writable stream)
-  (let ((bp (%current-position stream))) (declare (dylan-type bp <basic-bp>)))
-  (insert-moving! bp string :start _start :end _end))
-
-(defmethod write
-    ((stream <repainting-interval-stream>) (string <byte-string>)
-     &key :start (_start <integer> 0) :end (_end <integer> (size string))) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (next-method)
-  (funcall ; ---*** The centering argument is a hack, and doesn't belong here
-  queue-redisplay (%window stream) $display-text :centering 1)
-  (redisplay-window (%window stream)))
-
+;; Repainting now belongs to interval stream clients.
+; ---*** The centering argument is a hack, and doesn't belong here
+; ---*** The centering argument is a hack, and doesn't belong here
 
 ;/ Positionable stream protocol
 
-(defmethod stream-position
-    ((stream <interval-stream>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (position <basic-bp>)))
-  (%current-position stream))
+;; The live adapter keeps moving positions in the original buffer. The scoped
+;; input and output adapters above retain their snapshot and transaction behavior.
+(defclass interval-stream ()
+  ((origin :initarg :origin :reader interval-stream-origin)
+   (limit :initarg :limit :reader interval-stream-limit)
+   (cursor :initarg :cursor :reader interval-stream-cursor)
+   (on-write :initarg :on-write :reader interval-stream-on-write)))
 
-(defmethod stream-position-setter
-    ((position <basic-bp>) (stream <interval-stream>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (position <basic-bp>)))
-  (move-bp! (%current-position stream) (bp-line position) (bp-index position))
-  position)
+(defclass interval-character-input-stream
+    (interval-stream
+     #+sbcl sb-gray:fundamental-character-input-stream
+     #+ccl ccl:fundamental-character-input-stream)
+  ())
 
-(defmethod stream-position-setter
-    ((position (eql :|start|)) (stream <interval-stream>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (position <basic-bp>)))
-  (setf (stream-position stream) (%start-bp stream)))
+(defclass interval-character-output-stream
+    (interval-stream
+     #+sbcl sb-gray:fundamental-character-output-stream
+     #+ccl ccl:fundamental-character-output-stream)
+  ())
 
-(defmethod stream-position-setter
-    ((position (eql :|end|)) (stream <interval-stream>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (position <basic-bp>)))
-  (setf (stream-position stream) (%end-bp stream)))
+(defclass interval-character-io-stream
+    (interval-character-input-stream interval-character-output-stream)
+  ())
 
-(defmethod adjust-stream-position
-    ((stream <interval-stream>) (delta <integer>)
-     &key (from :|current|)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (position <basic-bp>)))
-  (setf (stream-position stream)
-    (dylan-select from
-         :|current| => (move-over-characters (%current-position stream) delta)
-         :|start| => (move-over-characters (%start-bp stream) delta)
-         :|end| => (move-over-characters (%end-bp stream) delta))))
+(defun make-interval-stream (interval &key (direction :input) on-write)
+  "Open a live stream over INTERVAL. Call ON-WRITE after each nonempty output edit."
+  (multiple-value-bind (start end) (bounds interval)
+    (let ((class (ecase direction
+                   (:input 'interval-character-input-stream)
+                   (:output 'interval-character-output-stream)
+                   (:io 'interval-character-io-stream)
+                   (:input-output 'interval-character-io-stream))))
+      (make-instance class :origin (copy-bp start :moving t) :limit (copy-bp end :moving t)
+                           :cursor (copy-bp (if (eq direction :input) start end) :moving t)
+                           :on-write on-write))))
 
+(defmethod close ((stream interval-stream) &key abort)
+  (declare (ignore abort))
+  (when (open-stream-p stream)
+    (mapc #'kill-bp! (list (interval-stream-origin stream) (interval-stream-limit stream)
+                          (interval-stream-cursor stream))))
+  (call-next-method))
+
+(defun interval-stream-position (stream)
+  "Return a copy of the position in the live buffer."
+  (copy-bp (interval-stream-cursor stream) :moving nil))
+
+(defun (setf interval-stream-position) (position stream)
+  (let* ((cursor (interval-stream-cursor stream))
+         (origin (interval-stream-origin stream))
+         (limit (interval-stream-limit stream))
+         (point (etypecase position
+                  (bp position)
+                  ((eql :start) origin)
+                  ((eql :end) limit)
+                  ((integer 0) (char-index->bp (bp-buffer cursor) (+ (bp->char-index origin) position))))))
+    (unless (bp-within-interval-p point (make-interval origin limit))
+      (error "The stream position must be within its interval."))
+    (move-bp! cursor (bp-line point) (bp-index point))
+    position))
+
+(defun adjust-interval-stream-position (stream delta &key (from :current))
+  "Move DELTA characters from FROM within the live stream."
+  (let* ((origin (interval-stream-origin stream))
+         (offset (ecase from
+                   (:start 0)
+                   (:current (- (bp->char-index (interval-stream-cursor stream)) (bp->char-index origin)))
+                   (:end (interval-stream-size stream))))
+         (index (max 0 (min (+ offset delta) (interval-stream-size stream)))))
+    (setf (interval-stream-position stream) index)
+    (interval-stream-position stream)))
+
+(defun live-interval-file-position (stream new)
+  (let* ((cursor (interval-stream-cursor stream))
+         (origin (bp->char-index (interval-stream-origin stream)))
+         (size (interval-stream-size stream)))
+    (case new
+      ((nil) (- (bp->char-index cursor) origin))
+      (otherwise
+       (let ((index (case new (:start 0) (:end size) (otherwise new))))
+         (when (typep index `(integer 0 ,size))
+           (setf (interval-stream-position stream) (char-index->bp (bp-buffer cursor) (+ origin index)))
+           t))))))
+
+#+sbcl
+(defmethod sb-gray:stream-file-position ((stream interval-stream) &optional position)
+  (live-interval-file-position stream position))
+
+#+ccl
+(defmethod ccl::stream-position ((stream interval-stream) &optional position)
+  (live-interval-file-position stream position))
 
 ;/ Stream query and contents accessing
 
-(defmethod stream-at-end?
-    ((stream <interval-stream>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (at-end? <boolean>)))
-  (cond ((eq (stream-direction stream) :|output|)
-    nil)
-  (t
-    (equal (%current-position stream) (%end-bp stream)))))
+(defun interval-stream-size (stream)
+  (- (bp->char-index (interval-stream-limit stream))
+     (bp->char-index (interval-stream-origin stream))))
 
-(defmethod stream-size
-    ((stream <interval-stream>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (size <integer>)))
-  (let ((bp1 (%start-bp stream))))
-  (let ((bp2 (%end-bp stream))))
-  (let ((interval (make-interval bp1 bp2 :in-order? t))))
-  (count-characters interval))
+(defun interval-stream-at-end-p (stream)
+  (and (input-stream-p stream) (bp= (interval-stream-cursor stream) (interval-stream-limit stream))))
 
-(defmethod stream-contents
-    ((stream <interval-stream>) &key (clear-contents? t)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (contents <byte-string>)))
-  (ignore clear-contents?)
-  (let ((bp1 (%start-bp stream))))
-  (let ((bp2 (%end-bp stream))))
-  (let ((interval (make-interval bp1 bp2 :in-order? t))))
-  (as <byte-string> interval))
+(defun interval-stream-contents (stream)
+  (interval-text (make-interval (interval-stream-origin stream) (interval-stream-limit stream))))
+
+(defmethod #+sbcl sb-gray:stream-read-char #+ccl ccl:stream-read-char
+    ((stream interval-character-input-stream))
+  (let ((cursor (interval-stream-cursor stream)))
+    (if (interval-stream-at-end-p stream)
+        :eof
+        (prog1 (bp-character cursor) (increment-bp! cursor)))))
+
+(defmethod #+sbcl sb-gray:stream-unread-char #+ccl ccl:stream-unread-char
+    ((stream interval-character-input-stream) character)
+  (let ((cursor (interval-stream-cursor stream)))
+    (unless (and (bp< (interval-stream-origin stream) cursor)
+                 (char= (bp-character-before cursor) character))
+      (error "The character ~S is not before the stream position." character))
+    (decrement-bp! cursor)
+    nil))
+
+(defmethod #+sbcl sb-gray:stream-listen #+ccl ccl:stream-listen
+    ((stream interval-character-input-stream))
+  (not (interval-stream-at-end-p stream)))
+
+(defun write-interval-stream-text (stream text)
+  (when (plusp (length text))
+    (with-deuce-edit-lock
+      (let* ((cursor (interval-stream-cursor stream))
+             (origin (interval-stream-origin stream))
+             (at-origin (bp= cursor origin))
+             (index (when at-origin (bp->char-index origin))))
+        (insert! cursor text)
+        ;; A moving BP has right gravity. Hold the origin at the original start
+        ;; when a write occurs exactly there, including in an empty interval.
+        (when at-origin
+          (let ((start (char-index->bp (bp-buffer cursor) index)))
+            (move-bp! origin (bp-line start) (bp-index start))))))
+    (when (interval-stream-on-write stream) (funcall (interval-stream-on-write stream)))))
+
+(defmethod #+sbcl sb-gray:stream-write-char #+ccl ccl:stream-write-char
+    ((stream interval-character-output-stream) character)
+  (write-interval-stream-text stream (string character))
+  character)
+
+(defmethod #+sbcl sb-gray:stream-write-string #+ccl ccl:stream-write-string
+    ((stream interval-character-output-stream) string &optional (start 0) end)
+  (write-interval-stream-text stream (subseq string (or start 0) end))
+  string)
+
+(defmethod #+sbcl sb-gray:stream-line-column #+ccl ccl:stream-line-column
+    ((stream interval-character-output-stream))
+  (bp-index (interval-stream-cursor stream)))

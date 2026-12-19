@@ -5,74 +5,71 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-module duim-extended-geometry
+(in-package #:cluim)
+
+(publish-interface
+ '(
   ; Complex transforms
-  create <reflection-underspecified> ,
-         <transform-underspecified> ,
-         make-3-point-transform , make-3-point-transform*
+  reflection-underspecified
+  transform-underspecified
+  make-3-point-transform make-3-point-transform*
 
   ; Complex regions
-  create <ellipse> ,
-         <elliptical-arc> ,
-         <line> ,
-         <polygon> ,
-         <polyline> ,
-         <rectangle> ,
-         do-polygon-coordinates ,
-         do-polygon-segments ,
-         ellipse-center-position ,
-         ellipse-center-point ,
-         ellipse-end-angle ,
-         ellipse-radii ,
-         ellipse-start-angle ,
-         ellipse? ,
-         elliptical-arc? ,
-         line-end-position ,
-         line-end-point ,
-         line-start-position ,
-         line-start-point ,
-         line? ,
-         make-ellipse , make-ellipse* ,
-         make-elliptical-arc , make-elliptical-arc* ,
-         make-line , make-line* ,
-         make-polygon , make-polygon* ,
-         make-polyline , make-polyline* ,
-         make-rectangle , make-rectangle* ,
-         polygon-coordinates ,
-         polygon-points ,
-         polygon? ,
-         polyline-closed? ,
-         polyline? ,
-         rectangle-edges ,
-         rectangle-height ,
-         rectangle-max-point ,
-         rectangle-max-position ,
-         rectangle-min-point ,
-         rectangle-min-position ,
-         rectangle-size ,
-         rectangle-width ,
-         rectangle?
+  ellipse
+  elliptical-arc
+  line
+  polygon
+  polyline
+  rectangle
+  do-polygon-coordinates
+  do-polygon-segments
+  ellipse-center-position
+  ellipse-center-point
+  ellipse-end-angle
+  ellipse-radii
+  ellipse-start-angle
+  ellipse-p
+  elliptical-arc-p
+  line-end-position
+  line-end-point
+  line-start-position
+  line-start-point
+  line-p
+  make-ellipse make-ellipse*
+  make-elliptical-arc make-elliptical-arc*
+  make-line make-line*
+  make-polygon make-polygon*
+  make-polyline make-polyline*
+  make-rectangle make-rectangle*
+  polygon-coordinates
+  polygon-points
+  polygon-p
+  polyline-closed-p
+  polyline-p
+  rectangle-edges
+  rectangle-height
+  rectangle-max-point
+  rectangle-max-position
+  rectangle-min-point
+  rectangle-min-position
+  rectangle-size
+  rectangle-width
+  rectangle-p
 
   ; Region-based graphics
-  create draw-design)
+  draw-design)
+ :cluim :cluim.extended-geometry :cluim.extended-geometry-internals)
 
-(define-module duim-extended-geometry-internals
-  use dylan
-  use duim-imports
-  use duim-utilities
-  use duim-geometry-internals
-  use duim-dcs-internals
-  use duim-sheets-internals
-  use duim-graphics-internals
-  use duim-extended-geometry , :export all
-
+(publish-interface
+ '(
   ; Complex transforms
-  export <general-transform>
+  general-transform
 
   ; Complex regions
-  export <standard-ellipse> ,
-         <standard-elliptical-arc> ,
-         <standard-line> ,
-         <standard-polygon> ,
-         <standard-polyline> ,
-         <standard-rectangle>)
+  standard-ellipse
+  standard-elliptical-arc
+  standard-line
+  standard-polygon
+  standard-polyline
+  standard-rectangle)
+ :cluim.internals :cluim.extended-geometry-internals)

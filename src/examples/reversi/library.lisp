@@ -5,10 +5,7 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-library reversi
-  use common-dylan
-  use system
-  use io
-  use duim
 
-  export reversi)
+(defpackage #:cluim.reversi
+  (:use #:cl #:cluim)
+  (:export #:reversi-frame #:play-reversi))

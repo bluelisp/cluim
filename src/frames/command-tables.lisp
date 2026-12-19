@@ -7,30 +7,60 @@
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
 ;/ Command tables
 
+(in-package #:cluim)
+
+(export '(command-table command-table-p make-command-table find-command-table
+          remove-command-table *global-command-table* *user-command-table*
+          command-table-name command-table-inherit-from command-table-commands
+          command-table-menu command-table-accelerators do-command-table-inheritance
+          add-command remove-command command-present-p command-accessible-p
+          do-command-table-commands find-command find-command-by-accelerator
+          do-command-table-accelerators execute-accelerator
+          command-decorator decorator-object decorator-type decorator-label
+          decorator-accelerator decorator-mnemonic add-command-table-menu-item
+          remove-command-table-menu-item do-command-table-menu-items
+          do-command-table-menu-commands command-table-resource-id
+          decorator-documentation decorator-image decorator-options decorator-resource-id
+          define-command-table define-command-table-variable define-command-table-menu
+          standard-command-table command-table-translators %translators-cache
+          add-command-line-name remove-command-line-name do-command-line-names
+          command-line-name-for-command command-table-completion-alist
+          presentation-translator-name add-presentation-translator
+          remove-presentation-translator do-presentation-translators
+          remove-presentation-translator-entirely clear-presentation-translator-caches
+          make-command-menu-bar make-menus-from-command-table
+          make-menu-from-command-table-menu make-command-tool-bar
+          do-frame-commands do-command-menu-gadgets normalize-command-gesture))
+
 ; Command table registry, maps command table names to command tables
-(defparameter *command-tables* (make <table>) (declare (dylan-type *command-tables* <object-table>)))
+(defvar *command-tables* (make-hash-table :test 'equal))
+(defvar *completion-cache-tick* 0)
+(defvar *translators-cache-tick* 0)
+(defun find-command-table (name) (gethash name *command-tables*))
+
+;;; COMMAND-DECORATOR is defined in its original decorators.lisp file.
+;;; Direct membership and menu entries are distinct: a command need not have
+;;; a menu item, and removing one menu item need not uninstall its command.
 
 ; Command tables are a way of grouping a set of related command objects
 ; or "command functions" and providing user interfaces to the commands.
 ; Interaction styles include via pull-down menus, keystroke accelerators,
 ; direct manipulations (such as presentation translations and drag&drop),
 ; and command lines.
-(defclass <standard-command-table> (<command-table>) ((dylan-slot
-  ; A symbol that names the command table
-  sealed constant slot command-table-name ,
-    :required-init-keyword :name) (dylan-slot
-  ; A sequence of command tables from which this one inherits
-  sealed slot command-table-inherit-from ,
-    :required-init-keyword :inherit-from ,
-    :setter %inherit-from-setter) (dylan-slot
-  ; A table of all the commands in this command table; the key is a
-  ; <command-oid> object, the value is the command line name string
-  ; or a boolean
-  sealed slot command-table-commands :: <object-table> = make (<table>)) (dylan-slot
-  ; This is a sequence of decorators used to build menu and tool bars, etc.
-  sealed slot command-table-menu :: <stretchy-object-vector> = make (<stretchy-vector>)) (dylan-slot
+(defclass command-table ()
+  (; A symbol that names the command table
+   (name :initarg :name :initform (error "Command table requires :NAME.")
+         :reader command-table-name)
+   ; A sequence of command tables from which this one inherits
+   (parents :initform nil :reader command-table-inherit-from)
+   ; A table of all the commands in this command table; the key is a
+   ; <command-oid> object, the value is the command line name string
+   ; or a boolean
+   (commands :initform (make-hash-table :test 'eq) :reader command-table-commands)
+   ; This is a sequence of decorators used to build menu and tool bars, etc.
+   (menu :initform nil :accessor command-table-menu)
   ; A cache of all the keystroke accelerators for this command table
-  sealed slot %accelerators = nil) (dylan-slot
+   (accelerators :initform nil :accessor %accelerators)
   #|
   //--- This belongs in a command-line layer
   // A sorted sequence that maps from command-line names to <command-oid>
@@ -48,24 +78,63 @@
   sealed slot command-table-translators :: false-or(<stretchy-object-vector>) = #f;
   sealed slot %translators-cache :: false-or(<object-table>) = #f;
   |#
-  // A resource id for creating menus from this command table
-  sealed constant slot command-table-resource-id = nil ,
-    :init-keyword :resource-id)) (declare (dylan-modifiers sealed)))
+  ; // A resource id for creating menus from this command table
+   (resource-id :initarg :resource-id :initform nil :reader command-table-resource-id)))
 
-(define-domain make sealed singleton (<standard-command-table>))
-(define-domain initialize sealed <standard-command-table>)
+;;; The concrete command table adds the command-line and presentation caches
+;;; described by the original class. The protocol class remains directly
+;;; instantiable for compatibility with existing CL callers.
+(defclass standard-command-table (command-table)
+  ((command-line-names :initform nil :accessor %command-line-names)
+   (completion-alist :initform nil :accessor %completion-alist)
+   (completion-alist-tick :initform -1 :accessor %completion-alist-tick)
+   (translators :initform nil :accessor command-table-translators)
+   (translators-cache :initform (make-hash-table :test #'eq)
+                      :reader %translators-cache)))
 
-(defmethod command-table-inherit-from-setter
-    (inherit-from (command-table <standard-command-table>))
- (declare (dylan-results (command-tables <sequence>)))
-  (unless (eq inherit-from (command-table-inherit-from command-table))
-    (setf (%inherit-from command-table) inherit-from)
+(defclass concrete-command-table (standard-command-table) ())
+
+(defun command-table-p (object) (typep object 'command-table))
+
+(defun frame-command-bars-depend-on-p (root table)
+  (let ((visited (make-hash-table :test #'eq)))
+    (labels ((visit (current)
+               (when (and current (not (gethash current visited)))
+                 (setf (gethash current visited) t)
+                 (or (eq current table)
+                     (some #'visit (command-table-inherit-from current))
+                     (some (lambda (item)
+                             (let ((object (decorator-object item)))
+                               (and (command-table-p object) (visit object))))
+                           (command-table-menu current))))))
+      (visit root))))
+
+(defun notify-frame-command-bar-changes (table)
+  (dolist (frame *frames-with-command-bars*)
+    (when (frame-command-bars-depend-on-p (frame-command-table frame) table)
+      (note-command-table-changed (frame-manager frame) frame))))
+
+(defmethod (setf command-table-menu) :after (menu (table command-table))
+  (declare (ignore menu))
+  (setf (%accelerators table) nil)
+  (notify-frame-command-bar-changes table))
+
+(defgeneric (setf command-table-inherit-from) (parents table))
+(defmethod (setf command-table-inherit-from) (parents (table command-table))
+  (unless (eq parents (command-table-inherit-from table))
+    (unless (every #'command-table-p parents) (error "Invalid command parents: ~S" parents))
+    (setf (slot-value table 'parents) (map 'list #'identity parents))
+    (incf *completion-cache-tick*)
+    (incf *translators-cache-tick*)
+    (when (typep table 'standard-command-table)
+      (setf (%completion-alist table) nil)
+      (clrhash (%translators-cache table)))
     #| command-table.%completion-alist := #f; |#
     #| when (command-table.%translators-cache)
          remove-all-keys!(command-table.%translators-cache)
        end |#
-  )
-  inherit-from)
+    (notify-frame-command-bar-changes table))
+  parents)
 
 
 ;/ Making command tables
@@ -79,34 +148,20 @@
 ;   menu-item "Help"    [of <command>] = <help-command>;
 ;   menu-item "About"   [of <command>] = (<help-command>, about?: #t);
 ; end
-(define-macro command-table-definer
-  (dylan-brace define command-table ? : (name ? supers:*) ? options:* end)
-    => (dylan-brace define command-table-variable ? (name ? supers) ? options end
-         define command-table-menu ? (name ? supers) ? options end))
+(defmacro define-command-table (name parents &body items)
+  "Declare a named table. Items include (:menu-item label command &rest keys),
+(:separator [label]), (:include table [label]), (:inherit-menu mode) and (:resource-id id)."
+  `(progn
+     (define-command-table-variable ,name ,parents ,@items)
+     (define-command-table-menu ,name ,@items)
+     ,name))
 
-(define-macro command-table-variable-definer
-  (dylan-brace define command-table-variable ? : (name ? supers:*) ? options:* end)
-    => (dylan-brace define variable ? name :: (equal <standard-command-table>
-           (apply make <command-table>
-                   :name ? :|name|
-                   :inherit-from (vector ? supers)
-                   ? options)))
- :supers
-  (dylan-brace) => (dylan-brace)
-  (dylan-brace ? super:* ...) => (dylan-brace ? super ...)
- :options
-  (dylan-brace) => (dylan-brace (vector))
-  (dylan-brace ? option:* ...) => (dylan-brace (concatenate ? option ...))
- :option
-  (dylan-brace inherit-menu ? : expression) => (dylan-brace (vector :inherit-menu ? expression))
-  (dylan-brace resource-id ? : expression) => (dylan-brace (vector :resource-id ? expression))
-  (dylan-brace command-table ? : expression) => (dylan-brace (vector))
-  (dylan-brace command ? : expression) => (dylan-brace (vector))
-  (dylan-brace menu ? : expression) => (dylan-brace (vector))
-  (dylan-brace menu-item ? item:*) => (dylan-brace (vector))
-  (dylan-brace include ? item:*) => (dylan-brace (vector))
-  (dylan-brace separator ? item:*) => (dylan-brace (vector))
-  (dylan-brace separator) => (dylan-brace (vector)))
+(defmacro define-command-table-variable (name parents &body items)
+  `(defparameter ,name
+     (make-command-table :name ',name :inherit-from (list ,@parents)
+                         ,@(loop for item in items
+                                 when (member (first item) '(:inherit-menu :resource-id))
+                                   append item))))
 
 #|
 //--- Used to be this...
@@ -135,264 +190,146 @@ define macro command-table-variable-definer
 end macro command-table-variable-definer;
 |#
 
-(define-macro command-table-menu-definer
-  (dylan-brace define command-table-menu ? : (name ? supers:*) end)
-    => (dylan-brace)
-  ; The decorator cases
-  (dylan-brace define command-table-menu ? : (name ? supers:*)
-      command-table ? decorator:expression
-      ? more-items:*
-    end)
-    => (dylan-brace (add-command ? name ? decorator)
-         define command-table-menu ? (name ? supers) ? more-items end)
-  (dylan-brace define command-table-menu ? : (name ? supers:*)
-      menu ? decorator:expression
-      ? more-items:*
-    end)
-    => (dylan-brace (add-command ? name ? decorator)
-         define command-table-menu ? (name ? supers) ? more-items end)
-  (dylan-brace define command-table-menu ? : (name ? supers:*)
-      command ? decorator:expression
-      ? more-items:*
-    end)
-    => (dylan-brace (add-command ? name ? decorator)
-         define command-table-menu ? (name ? supers) ? more-items end)
-  ; The 'menu-item' cases
-  (dylan-brace define command-table-menu ? : (name ? supers:*)
-      menu-item ? label of ? (equal type ?) command &rest ? options:expression
-      ? more-items:*
-    end)
-    => (dylan-brace (add-command-table-menu-item
-           ? name ? label ? type ? command ? options)
-         define command-table-menu ? (name ? supers) ? more-items end)
-  (dylan-brace define command-table-menu ? : (name ? supers:*)
-      menu-item ? label of ? (equal type ?) command
-      ? more-items:*
-    end)
-    => (dylan-brace (add-command-table-menu-item
-           ? name ? label ? type ? command)
-         define command-table-menu ? (name ? supers) ? more-items end)
-  (dylan-brace define command-table-menu ? : (name ? supers:*)
-      menu-item ? (equal label ?) command &rest ? options:expression
-      ? more-items:*
-    end)
-    => (dylan-brace (add-command-table-menu-item
-           ? name ? label nil ? command ? options)
-         define command-table-menu ? (name ? supers) ? more-items end)
-  (dylan-brace define command-table-menu ? : (name ? supers:*)
-      menu-item ? (equal label ?) command
-      ? more-items:*
-    end)
-    => (dylan-brace (add-command-table-menu-item
-           ? name ? label nil ? command)
-         define command-table-menu ? (name ? supers) ? more-items end)
-  ; The 'separator' cases
-  (dylan-brace define command-table-menu ? : (name ? supers:*)
-      separator
-      ? more-items:*
-    end)
-    => (dylan-brace (add-command-table-menu-item
-           ? name nil <separator> nil)
-         define command-table-menu ? (name ? supers) ? more-items end)
-  (dylan-brace define command-table-menu ? : (name ? supers:*)
-      separator ? label
-      ? more-items:*
-    end)
-    => (dylan-brace (add-command-table-menu-item
-           ? name ? label <separator> nil)
-         define command-table-menu ? (name ? supers) ? more-items end)
-  ; The 'include' cases
-  (dylan-brace define command-table-menu ? : (name ? supers:*)
-      include ? command-table
-      ? more-items:*
-    end)
-    => (dylan-brace (add-command-table-menu-item
-           ? name nil <separator> ? command-table)
-         define command-table-menu ? (name ? supers) ? more-items end)
-  (dylan-brace define command-table-menu ? : (name ? supers:*)
-      include ? (equal label ?) command-table
-      ? more-items:*
-    end)
-    => (dylan-brace (add-command-table-menu-item
-           ? name ? label <separator> ? command-table)
-         define command-table-menu ? (name ? supers) ? more-items end)
-  ; Fall-through...
-  (dylan-brace define command-table-menu ? : (name ? supers:*)
-      ? non-menu-item:* ? more-items:*
-    end)
-    => (dylan-brace define command-table-menu ? (name ? supers) ? more-items end)
+(defmacro define-command-table-menu (name &body items)
+  `(progn
+     ,@(loop for (kind . args) in items collect
+         (ecase kind
+           ; The decorator cases
+           ((:command-table :menu :command) `(add-command ,name ,@args))
+           ; The 'menu-item' cases
+           (:menu-item
+            (destructuring-bind (label command &rest options) args
+              (let ((type (getf options :type))
+                    (options (copy-list options)))
+                (remf options :type)
+                `(add-command-table-menu-item ,name ,label ,type ,command ,@options))))
+           ; The 'separator' cases
+           (:separator `(add-command-table-menu-item ,name ,(first args) 'menu-separator nil))
+           ; The 'include' cases
+           (:include `(add-command-table-menu-item ,name ,(second args) 'menu-separator ,(first args)))
+           ; Fall-through...
+           ((:inherit-menu :resource-id) nil)))))
  ; We use these secondary patterns instead of '?label:expression' in order
  ; to prevent the whole '"label" of <type> = command' input from matching
- :label
-  (dylan-brace ? : expression)
-    => (dylan-brace ? expression)
- :type
-  (dylan-brace ? : expression)
-    => (dylan-brace ? expression)
- :command
-  (dylan-brace (values ? class:expression &rest ? options:expression))
-    => (dylan-brace (list ? class ? options))
-  (dylan-brace ? : expression)
-    => (dylan-brace ? expression)
- :command-table
-  (dylan-brace ? : expression)
-    => (dylan-brace ? expression))
+ ;; In CL, :TYPE is an explicit keyword and class/initarg lists use LIST.
 
-(defmethod make
-    ((class (eql <command-table>))
-     &key name (inherit-from (vector)) (inherit-menu nil) (resource-id nil)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (command-table <standard-command-table>)))
-  (let ((inherit-from (as <simple-vector> inherit-from))))
-  (let ((command-table (make <standard-command-table>
-           :name name
-           :inherit-from inherit-from
-           :resource-id resource-id))))
-  (when inherit-menu
-    (install-inherited-menus command-table inherit-menu))
-  (setf (gethash *command-tables* name) command-table)
-  command-table)
+(defgeneric add-command-table-menu-item (table label type object &rest keys &key &allow-other-keys))
+(defgeneric install-inherited-menus (table inherit-menu))
 
-(defmethod install-inherited-menus
-    ((command-table <standard-command-table>) inherit-menu) (declare (dylan-results))
-  (check-type inherit-menu (type-union (one-of nil t :|menu| :|accelerators|) <list>))
-  (loop for comtab in command-table-inherit-from (command-table) do
-    (when (or (not (instance? inherit-menu <sequence>))
-          (member? comtab inherit-menu))
-      (let ((menu (command-table-menu comtab))))
-      (when menu
-        (loop for decorator :: <command-decorator> in menu do
-          (let ((object (decorator-object decorator))))
-          (let ((type (decorator-type decorator))))
-          (let ((label (decorator-label decorator))))
-          (let ((image (decorator-image decorator))))
-          (let ((options (decorator-options decorator))))
-          (let ((accelerator (decorator-accelerator decorator))))
-          (let ((mnemonic (decorator-mnemonic decorator))))
-          (let ((documentation (decorator-documentation decorator))))
-          (let ((resource-id (decorator-resource-id decorator))))
-          (dylan-select inherit-menu
-            :|menu| =>
-              (setf accelerator $unsupplied)
-              (setf mnemonic $unsupplied)
-            :|accelerators| =>
-              (setf label nil)
-            otherwise => nil)
-          (apply add-command-table-menu-item
-                command-table label type object
-                :image image
-                :accelerator accelerator :mnemonic mnemonic
-                :documentation documentation :resource-id resource-id
-                :error? nil options))))))
+(defun make-command-table (&key name inherit-from inherit-menu resource-id)
+  (make-instance 'standard-command-table :name name :inherit-from inherit-from
+                 :inherit-menu inherit-menu :resource-id resource-id))
 
-(defmethod remove-command-table
-    ((command-table <standard-command-table>)) (declare (dylan-results))
-  (funcall ; This could hack inheritance, too...
-  remhash *command-tables* command-table))
+(defmethod initialize-instance :after ((table command-table) &key inherit-from inherit-menu)
+  (setf (command-table-inherit-from table) inherit-from)
+  (when inherit-menu (install-inherited-menus table inherit-menu))
+  (setf (gethash (command-table-name table) *command-tables*) table))
+
+(defmethod install-inherited-menus ((table command-table) inherit-menu)
+  (check-type inherit-menu (or (member t :menu :accelerators) list))
+  (dolist (parent (command-table-inherit-from table))
+    (when (or (not (listp inherit-menu)) (member parent inherit-menu))
+      (dolist (item (command-table-menu parent))
+        (let ((label (decorator-label item))
+              (accelerator (decorator-accelerator item))
+              (mnemonic (decorator-mnemonic item)))
+          (case inherit-menu
+            (:menu (setf accelerator nil mnemonic nil))
+            (:accelerators (setf label nil)))
+          (apply #'add-command-table-menu-item table label (decorator-type item)
+                 (decorator-object item) :accelerator accelerator :mnemonic mnemonic
+                 :errorp nil (decorator-options item)))))))
+
+(defun remove-command-table (table)
+  ; This could hack inheritance, too...
+  (let ((name (command-table-name table)))
+    (when (eq table (find-command-table name)) (remhash name *command-tables*))))
 
 ; The global command table
 ; Things like the Mouse-Right (menu) translator live here.
-(defparameter *global-command-table* (make <command-table>
-           :name :|global-command-table|
-           :inherit-from (vector)) (declare (dylan-type *global-command-table* <standard-command-table>)))
+(defvar *global-command-table* (make-command-table :name :global-command-table))
 
 ; CLIM's general "user" command table
-(defparameter *user-command-table* (make <command-table>
-           :name :|user-command-table|
-           :inherit-from (vector *global-command-table*)) (declare (dylan-type *user-command-table* <standard-command-table>)))
+(defvar *user-command-table*
+  (make-command-table :name :user-command-table :inherit-from (list *global-command-table*)))
 
 
 ;/ Inheritance
 
 ;--- This should be more careful to hit each command table only once
 ;--- (see the new version in CLIM for how to do this)
-(defmethod do-command-table-inheritance
-    ((function <function>) (command-table <standard-command-table>)
-     &key (do-inherited? t)) (declare (dylan-results))
-  (function command-table)
-  (when do-inherited?
-    (loop for comtab in command-table-inherit-from (command-table) do
-      (do-command-table-inheritance function comtab :do-inherited? t))))
+(defun do-command-table-inheritance (function table &key (do-inherited t))
+  "Visit TABLE first, then its parents depth-first in declared order, once each."
+  (let ((seen (make-hash-table :test 'eq)))
+    (labels ((visit (current)
+               (unless (gethash current seen)
+                 (setf (gethash current seen) t)
+                 (funcall function current)
+                 (when do-inherited (map nil #'visit (command-table-inherit-from current))))))
+      (visit table))))
 
-(defmethod command-present?
-    ((command-table <standard-command-table>) (command <command-oid>))
- (declare (dylan-results present?))
-  (gethash (command-table-commands command-table) command))
+(defun command-present-p (table command)
+  "Return the local command name or T for an unnamed command, NIL if absent."
+  (gethash command (command-table-commands table)))
 
-(defmethod command-accessible?
-    ((command-table <standard-command-table>) (command <command-oid>))
- (declare (dylan-results (command-table (false-or <standard-command-table>))))
-  (block return
-    (do-command-table-inheritance
-      (lambda (comtab)
-         (when (command-present? comtab command)
-           (return comtab)))
-       command-table)
-    nil))
-
+(defun command-accessible-p (table command)
+  "Return the first table directly containing COMMAND, or NIL."
+  (do-command-table-inheritance
+   (lambda (owner) (when (command-present-p owner command)
+                     (return-from command-accessible-p owner))) table))
 
 ;/ Adding and removing commands
 
-(defmethod add-command
-    ((command-table <standard-command-table>) (command <command-oid>)
-     &key label name menu image
-          (accelerator $unsupplied) (mnemonic $unsupplied) resource-id
-          (error? t)) (declare (dylan-results))
-  (let ((label (or label name))))                (funcall ; for compatibility
-  check-type label (false-or <string>))
-  (when (command-present? command-table command)
-    (when error?
-      (cerror "Remove the command and proceed"
-             "The command %= is already present in %=" command command-table))
-    (remove-command command-table command))
-  (let ((menu-label nil)))
-  (let ((menu-options (list))))
-  (when menu
-    (setf menu-label (cond ((instance? menu <list>) (head menu)) (t menu)))
-    (setf menu-options (cond ((instance? menu <list>) (tail menu)) (t (list)))))
-  (check-type menu-label (false-or <string>))
-  (let ((commands (command-table-commands command-table))))
-  (cond (label
-    (add-command-line-name command-table command label))
-  (t
-    (setf (gethash commands command) t)))
-  (dylan-case
-    menu =>
-      (let ((type (cond ((instance? command <function>) <function>) (t <command>)))))
-      (apply add-command-table-menu-item
-            command-table menu-label type command
-            :image image
-            :accelerator accelerator :mnemonic mnemonic :resource-id resource-id
-            :error? error? menu-options)
-    (or (and (supplied? accelerator) accelerator)
-    (and (supplied? mnemonic) mnemonic)) =>
-      (let ((type (cond ((instance? command <function>) <function>) (t <command>)))))
-      (add-command-table-menu-item
-        command-table nil type command
-         :accelerator accelerator :mnemonic mnemonic :resource-id resource-id
-         :error? error?)))
+(defgeneric add-command (table command &key label name menu image accelerator mnemonic resource-id errorp))
+(defgeneric remove-command (table command))
+(defgeneric do-command-table-commands (function table &key do-inherited))
+(defgeneric find-command (table name &key do-inherited))
+(defgeneric remove-command-table-menu-item (table label))
+(defgeneric label-equal-p (s1 s2))
 
-(defmethod add-command
-    ((command-table <standard-command-table>) (decorator <command-decorator>)
-     &key label name menu image
-          (accelerator $unsupplied) (mnemonic $unsupplied) resource-id
-          (error? t)) (declare (dylan-results))
-  (ignore menu)
-  (let ((object (decorator-object decorator))))
-  (let ((type (decorator-type decorator))))
-  (let ((label (or (or label name) (decorator-label decorator)))))
-  (let ((image (or image (decorator-image decorator)))))
-  (let ((accelerator (cond ((supplied? accelerator) accelerator) (t (decorator-accelerator decorator))))))
-  (let ((mnemonic (cond ((supplied? mnemonic) mnemonic) (t (decorator-mnemonic decorator))))))
-  (let ((resource-id (or resource-id (decorator-resource-id decorator)))))
-  (add-command-table-menu-item
-    command-table label type object
-     :image image
-     :accelerator accelerator :mnemonic mnemonic :resource-id resource-id
-     :error? error?))
+(defmethod add-command ((table command-table) command
+                        &key label name menu image (accelerator nil accelerator-p)
+                          (mnemonic nil mnemonic-p) resource-id (errorp t))
+  (let* ((label (or label name))                ; for compatibility
+         (menu-label (if (consp menu) (first menu) menu))
+         (menu-options (when (consp menu) (rest menu))))
+    (check-type label (or null string))
+    (check-type menu-label (or null string))
+    (when (and errorp (command-present-p table command))
+      (cerror "Remove the command and proceed" "Duplicate command ~S." command))
+    (let ((old (and label (find-command table label :do-inherited nil))))
+      (when (and old errorp (not (eq old command))) (error "Duplicate command name ~S." label))
+      (when (and errorp menu-label
+                 (find menu-label (command-table-menu table) :key #'decorator-label :test #'label-equal-p))
+        (error "Duplicate menu label ~S." menu-label))
+      (when old (remove-command table old))
+      (when (command-present-p table command) (remove-command table command))
+      (setf (gethash command (command-table-commands table)) (or label t))
+      (when label (add-command-line-name table command label))
+      (when (or menu accelerator mnemonic)
+        (apply #'add-command-table-menu-item table menu-label nil command
+               :image (or image (getf menu-options :image))
+               :accelerator (if accelerator-p accelerator (getf menu-options :accelerator))
+               :mnemonic (if mnemonic-p mnemonic (getf menu-options :mnemonic))
+               :resource-id (or resource-id (getf menu-options :resource-id))
+               :errorp nil menu-options))
+      command)))
+
+(defmethod add-command ((table command-table) (decorator command-decorator)
+                        &key label name menu image
+                          (accelerator (decorator-accelerator decorator))
+                          (mnemonic (decorator-mnemonic decorator)) resource-id (errorp t))
+  (declare (ignore menu))
+  (apply #'add-command-table-menu-item table (or label name (decorator-label decorator))
+         (decorator-type decorator) (decorator-object decorator)
+         :image (or image (decorator-image decorator))
+         :accelerator accelerator :mnemonic mnemonic
+         :resource-id (or resource-id (decorator-resource-id decorator))
+         :documentation (decorator-documentation decorator)
+         :errorp errorp (decorator-options decorator)))
 
 
-(defmethod remove-command
-    ((command-table <standard-command-table>) (command <command-oid>)) (declare (dylan-results))
+(defmethod remove-command ((table command-table) command)
   ; Remove old command names
   #| let names = command-table.%command-line-names;
      block (break)
@@ -407,22 +344,21 @@ end macro command-table-variable-definer;
          end
        end
      end; |#
-  // Remove old menu items
-  (let ((menu (command-table-menu command-table))))
-  (let ((decorators (list))))
-  (when menu
-    (loop for decorator :: <command-decorator> in menu do
-      (when (and (or (eq (decorator-type decorator) <command>)
-             (eq (decorator-type decorator) <function>))
-            (equal (decorator-object decorator) command))
-        (push! decorators decorator)))
-    (loop for decorator in decorators do
-      (remove! menu decorator)))
-  (remhash (command-table-commands command-table) command))
+  ; // Remove old menu items
+  (setf (command-table-menu table)
+        (remove-if (lambda (item)
+                     (and (member (decorator-type item) '(command function))
+                          (eq (decorator-object item) command)))
+                   (command-table-menu table)))
+  (when (typep table 'standard-command-table)
+    (let ((names (copy-seq (%command-line-names table))))
+      (dolist (entry names)
+        (when (eq (second entry) command)
+          (remove-command-line-name table (first entry))))))
+  (remhash command (command-table-commands table)))
 
-(defmethod remove-command
-    ((command-table <standard-command-table>) (decorator <command-decorator>)) (declare (dylan-results))
-  (remove-command command-table (decorator-object decorator)))
+(defmethod remove-command ((table command-table) (decorator command-decorator))
+  (remove-command table (decorator-object decorator)))
 
 #|
 define method remove-command-entirely (command :: <command-oid>) => ()
@@ -432,16 +368,21 @@ define method remove-command-entirely (command :: <command-oid>) => ()
 end method remove-command-entirely;
 |#
 
-(defmethod do-command-table-commands
-    ((function <function>) (command-table <standard-command-table>)
-     &key (do-inherited? nil)) (declare (dylan-results))
-  (dynamic-extent function)
+(defmethod do-command-table-commands (function (table command-table) &key do-inherited)
   (do-command-table-inheritance
-    (lambda (comtab)
-       (loop for command in key-sequence (command-table-commands (comtab)) do
-         (function command comtab)))
-     command-table
-     :do-inherited? do-inherited?))
+   (lambda (owner)
+     (maphash (lambda (command name) (declare (ignore name)) (funcall function command owner))
+              (command-table-commands owner)))
+   table :do-inherited do-inherited))
+
+(defmethod find-command ((table command-table) name &key (do-inherited t))
+  "Look up a case-insensitive command-line name. Return command and owning table."
+  (do-command-table-commands
+   (lambda (command owner)
+     (let ((label (command-present-p owner command)))
+       (when (and (stringp label) (string-equal name label))
+         (return-from find-command (values command owner)))))
+   table :do-inherited do-inherited))
 
 
 ;/ Command table menus
@@ -453,503 +394,559 @@ end method remove-command-entirely;
 ;     label-key: first, value-key: second,
 ;     callback: method (g) format-out("Value changed to %=", gadget-value(g)) end)
 (defmethod add-command-table-menu-item
-    ((command-table <standard-command-table>) label type object
-     &rest keys
-     &key documentation (after :|end|)
-          (accelerator $unsupplied) (mnemonic $unsupplied) resource-id
-          image text-style (error? t)
-          items label-key value-key test callback update-callback)
- (declare (dylan-results (decorator <command-decorator>)))
-  (dynamic-extent keys)
-  (ignore items text-style label-key value-key test callback update-callback)
-  (let ((type (or type
-      (dylan-select object by instance?
-          <function> =>                 ; menu-item "New"  = new-file
-            <function>
-          <command> =>                 ; menu-item "New"  = make(<command>, function: new-file)
-            <command>
-          <command-table> =>         ; menu-item "File" = *file-command-table*
-            <command-table>
-          (subclass <command>) => ; menu-item "New"  = <new-file-command>
-            <command>
-          <list> =>                 ; menu-item "New"  = (<file-command>, new?: #t)
-            <command>)))))
-  (dylan-select type
-    <command> , <function> , <command-table> =>
-      (check-type label (false-or <string>))
-    <menu> , <separator> , <push-box> , <radio-box> , <check-box> =>
-      (check-type label (false-or (type-union <string> <symbol>))))
-  (when (and (supplied? accelerator) accelerator)
-    (assert (instance? accelerator <accelerator>)
-           "%= is not a character or keyboard gesture" accelerator))
-  (when (and (supplied? mnemonic) mnemonic)
-    (assert (instance? mnemonic <mnemonic>)
-           "%= is not a character or keyboard gesture" mnemonic))
-  (check-type documentation (false-or <string>))
-  (let ((menu (command-table-menu command-table))))
-  (let ((old-item (and label
-      (find-element menu (lambda ((decorator <command-decorator>))
-                           (label-equal? (decorator-label decorator) label)))))))
-  (when old-item
-    (when error?
-      (cerror "Remove the menu item and proceed"
-             "The menu item %= is already present in %=" label command-table))
-    (remove-command-table-menu-item command-table label))
-  (setf (%accelerators command-table) nil)                ; decache
-  (with-keywords-removed (equal options keys) (vector :after :accelerator :mnemonic :error?)
-    (let ((menu (command-table-menu command-table))))
-    (let ((decorator (make <command-decorator>
-                         :object object
-                         :type type
-                         :label label
-                         :image image
-                         :options options
-                         :accelerator accelerator
-                         :mnemonic mnemonic
-                         :documentation documentation
-                         :resource-id resource-id))))
-    (dylan-select after
-      :|start| =>
-        (setf menu (insert-at! menu decorator :|start|))
-      :|end| , nil =>
-        (setf menu (insert-at! menu decorator :|end|))
-      :|sort| =>
-        (add! menu decorator)
-        (local (local-method label-less? (x y) (declare (dylan-results (less? <boolean>)))
-                (dylan-case
-                  (not x) => t
-                  (not y) => nil
-                  otherwise => (string-less? x y))))
-        (setf (command-table-menu command-table)
-          (sort! menu
-                   :test (lambda ((x <command-decorator>) (y <command-decorator>))
-                           (label-less? (decorator-label x) (decorator-label y)))))
-      otherwise =>
-        (cond ((instance? after <string>)
-          (let ((index (find-key menu
-                       (lambda ((decorator <command-decorator>))
-                         (label-equal? (decorator-label decorator) after))))))
-          (cond (index
-            (setf menu (insert-at! menu decorator index)))
-          (t
-            (error "There is no menu item named %= for 'after:'" after))))
-        (t
-          (error "The value for 'after:' is not a string, #\"start\", #\"end\", or #\"sort\""))))
-    (setf (funcall ; Might have done something destructive above, so be careful
-    command-table-menu command-table) menu)
-    ; Now that the command is accessible via a menu (or accelerator),
-    ; make sure that we've really imported it
-    (when (or (eq type <command>) (eq type <function>))
-      (let ((commands (command-table-commands command-table))))
-      (let ((old-name (gethash commands object))))
-      (setf (gethash commands object) (or old-name t)))
-    decorator))
+    ((table command-table) label type object &rest keys
+     &key documentation (after :end) accelerator mnemonic resource-id image (errorp t)
+       text-style items label-key value-key test callback update-callback &allow-other-keys)
+  (declare (ignore text-style items label-key value-key test callback update-callback))
+  (let* ((type (or type
+                   (etypecase object
+                     (function 'function)       ; menu-item "New"  = new-file
+                     (command 'command)         ; menu-item "New"  = make(<command>, function: new-file)
+                     (command-table 'command-table) ; menu-item "File" = *file-command-table*
+                     ((or class symbol) 'command) ; menu-item "New"  = <new-file-command>
+                     (cons 'command))))         ; menu-item "New"  = (<file-command>, new?: #t)
+         (menu (command-table-menu table))
+         (old (find label menu :key #'decorator-label :test #'label-equal-p)))
+    (if (member type '(command function command-table))
+        (check-type label (or null string))
+        (check-type label (or string symbol)))
+    (check-type documentation (or null string))
+    (when old
+      (when errorp
+        (cerror "Remove the menu item and proceed" "Duplicate menu label ~S." label))
+      (setf menu (remove old menu)))
+    (setf (%accelerators table) nil)                ; decache
+    (let* ((options (loop for (key value) on keys by #'cddr
+                          unless (member key '(:after :accelerator :mnemonic :errorp))
+                            append (list key value)))
+           (decorator (make-instance 'command-decorator
+                         :object object :type type :label label :image image
+                         :options options :accelerator accelerator :mnemonic mnemonic
+                         :documentation documentation :resource-id resource-id)))
+      (case after
+        (:start (push decorator menu))
+        ((:end nil) (setf menu (append menu (list decorator))))
+        (:sort
+         (setf menu (stable-sort (append menu (list decorator))
+                                 (lambda (x y) (and y (or (not x) (string-lessp x y))))
+                                 :key #'decorator-label)))
+        (otherwise
+         (check-type after string)
+         (let ((tail (member after menu :test #'label-equal-p :key #'decorator-label)))
+           (unless tail (error "There is no menu item named ~S for 'after:'" after))
+           (setf menu (append (ldiff menu (cdr tail)) (list decorator) (cdr tail))))))
+      ; Might have done something destructive above, so be careful
+      (setf (command-table-menu table) menu)
+      ; Now that the command is accessible via a menu (or accelerator),
+      ; make sure that we've really imported it
+      (when (member type '(command function))
+        (unless (command-present-p table object)
+          (setf (gethash object (command-table-commands table)) t)))
+      decorator)))
 
-(defmethod remove-command-table-menu-item
-    ((command-table <standard-command-table>) label) (declare (dylan-results))
-  (check-type label (false-or (type-union <string> <symbol>)))
-  (let ((menu (command-table-menu command-table))))
-  (let ((index (find-key menu
-                       (lambda ((decorator <command-decorator>))
-                         (label-equal? (decorator-label decorator) label))))))
-  (when index
-    (setf ;--- Is it right for this to remove the whole item even
-    ;--- if there is still a keystroke accelerator?
-    menu (remove-at! menu index))
-    (setf (%accelerators command-table) nil)        ; decache
-  ))
+(defmethod remove-command-table-menu-item ((table command-table) label)
+  (let* ((menu (command-table-menu table))
+         (item (find label menu :key #'decorator-label :test #'label-equal-p)))
+    (when item
+      ;--- Is it right for this to remove the whole item even
+      ;--- if there is still a keystroke accelerator?
+      (setf (command-table-menu table) (remove item menu))
+      (setf (%accelerators table) nil))))        ; decache
 
-(defmethod do-command-table-menu-items
-    ((function <function>) (command-table <standard-command-table>)
-     &key label name (do-inherited? nil)) (declare (dylan-results))
-  (dynamic-extent function)
-  (let ((label (or label name))))                (funcall ; for compatibility
-  do-command-table-inheritance
-    (lambda (comtab)
-       (loop for decorator :: <command-decorator> in command-table-menu (comtab) do
-         (when (or (not label)
-               (label-equal? (decorator-label decorator) label))
-           (function decorator comtab))))
-     command-table
-     :do-inherited? do-inherited?))
+(defun do-command-table-menu-items (function table &key label name do-inherited)
+  (let ((label (or label name)))                ; for compatibility
+    (do-command-table-inheritance
+     (lambda (owner)
+       (dolist (item (command-table-menu owner))
+         (when (or (not label) (label-equal-p label (decorator-label item)))
+           (funcall function item owner))))
+     table :do-inherited do-inherited)))
 
 ; Starting from the given command table, calls 'function' on all
 ; of the commands in the command table's menu and all its sub-menus
-(defmethod do-command-table-menu-commands
-    ((function <function>) (command-table <standard-command-table>))
-  (dynamic-extent function)
-  (local (local-method do-one ((decorator <command-decorator>) comtab)
-          (let ((object (decorator-object decorator))))
-          (let ((type (decorator-type decorator))))
-          (dylan-select type
-            <function> => (function object comtab)
-            <command> => (function object comtab)
-            <command-table> => (do-command-table-menu-commands function object)
-            otherwise => nil)))
-  (do-command-table-menu-items do-one command-table))
+(defun do-command-table-menu-commands (function table)
+  (labels ((visit (current ancestors)
+             (unless (member current ancestors)
+               (dolist (item (command-table-menu current))
+                 (let ((object (decorator-object item)))
+                   (case (decorator-type item)
+                     ((command function) (funcall function object current))
+                     ((command-table menu-separator)
+                      (when (command-table-p object) (visit object (cons current ancestors))))))))))
+    (visit table nil)))
 
 ; Menu labels can be #f, but we don't want that to match the string "#f"
-(defun label-equal? (s1 s2) (declare (dylan-results (true? <boolean>)))
-  (and (and s1 s2)
-  (cond ((or (instance? s1 <symbol>) (instance? s2 <symbol>))
-      (eq s1 s2))
-    (t
-      (string-equal? s1 s2)))))
+(defmethod label-equal-p (s1 s2)
+  (and s1 s2
+       (if (or (symbolp s1) (symbolp s2))
+           (eq s1 s2)
+           (string-equal s1 s2))))
 
 
 ;/ Command menu bars and tool bars
 
+(defgeneric make-command-menu-bar (framem frame &key command-table))
+(defgeneric make-menus-from-command-table
+    (command-table frame framem &key label))
+(defgeneric make-menu-from-command-table-menu
+    (decorators frame framem &key owner command-table label documentation resource-id
+                                mnemonic item-callback use-accelerators-p))
+(defgeneric make-command-tool-bar (framem frame &key command-table))
+
+(defun call-with-optional-frame-manager (framem function)
+  (if framem
+      (with-frame-manager (framem) (funcall function))
+      (funcall function)))
+
+(defun decorator-kind (decorator)
+  (let ((type (decorator-type decorator)))
+    (cond ((and (typep type 'class) (class-name type))
+           (decorator-kind-name (class-name type)))
+          ((symbolp type) (decorator-kind-name type))
+          (t type))))
+
+(defun decorator-kind-name (type)
+  (case type
+    ((menu-separator separator) 'separator)
+    ((push-menu-box push-box) 'push-box)
+    ((radio-menu-box radio-box) 'radio-box)
+    ((check-menu-box check-box) 'check-box)
+    (otherwise type)))
+
 (defmethod make-command-menu-bar
-    ((framem <frame-manager>) (frame <simple-frame>)
-     &key (command-table (frame-command-table frame)))
- (declare (dylan-results (menu-bar (false-or <menu-bar>))))
+    (framem (frame simple-frame) &key (command-table (frame-command-table frame)))
   (when command-table
-    (with-frame-manager framem
-      (let ((menus (make-menus-from-command-table command-table frame framem))))
-      (when menus
-        (make <menu-bar> :children menus)))))
+    (call-with-optional-frame-manager
+     framem
+     (lambda ()
+       (let ((menus (make-menus-from-command-table command-table frame framem)))
+         (when (plusp (length menus))
+           (make-instance 'menu-bar :children menus)))))))
 
 ;---*** If the command table has a resource ID, do we skip all this?
 (defmethod make-menus-from-command-table
-    ((command-table <standard-command-table>)
-     (frame (false-or <frame>)) (framem <frame-manager>)
-     &key (label "Misc")) (declare (dylan-results (menus <sequence>)))
-  (let ((misc-items (make <stretchy-vector>))) (declare (dylan-type misc-items <stretchy-object-vector>)))
-  (let ((menus (make <stretchy-vector>))) (declare (dylan-type menus <stretchy-object-vector>)))
-  (loop for decorator :: <command-decorator> in command-table-menu (command-table) do
-    (let ((type (decorator-type decorator))))
-    (dylan-select type
-      <command-table> =>
-        (let ((comtab (decorator-object decorator))))
-        (let ((menu (make-menu-from-command-table-menu
-                       (command-table-menu comtab) frame framem
-                        :label (as <string> (decorator-label decorator))
-                        :mnemonic (decorator-mnemonic decorator)
-                        :documentation (decorator-documentation decorator)
-                        :resource-id (decorator-resource-id decorator)
-                        :command-table comtab
-                        :use-accelerators? t))))
-        (add! menus menu)
-      <menu> =>
-        ; Call the menu creation function to create the menu contents
-        (let ((menu (make <menu>
-                        :children (funcall (decorator-object decorator) frame)
-                        :label (as <string> (decorator-label decorator))
-                        :mnemonic (decorator-mnemonic decorator)
-                        :documentation (decorator-documentation decorator)
-                        :resource-id (decorator-resource-id decorator)))))
-        (add! menus menu)
-      otherwise =>
-        (add! misc-items decorator)))
-  (unless (empty? misc-items)
-    (let ((misc-menu (make-menu-from-command-table-menu misc-items frame framem
-                                                      :label label
-                                                      :use-accelerators? t))))
-    (add! menus misc-menu))
-  menus)
+    ((command-table command-table) frame framem &key (label "Misc"))
+  (let ((misc-items nil) (menus nil))
+    (dolist (decorator (command-table-menu command-table))
+      (case (decorator-kind decorator)
+        (command-table
+         (let ((comtab (decorator-object decorator)))
+           (push (make-menu-from-command-table-menu
+                  (command-table-menu comtab) frame framem
+                  :label (decorator-label decorator)
+                  :mnemonic (decorator-mnemonic decorator)
+                  :documentation (decorator-documentation decorator)
+                  :resource-id (decorator-resource-id decorator)
+                  :command-table comtab :use-accelerators-p t)
+                 menus)))
+        (menu
+         ; Call the menu creation function to create the menu contents
+         (push (make-instance 'menu
+                              :children (funcall (decorator-object decorator) frame)
+                              :label (decorator-label decorator)
+                              :mnemonic (decorator-mnemonic decorator)
+                              :documentation (decorator-documentation decorator)
+                              :resource-id (decorator-resource-id decorator))
+               menus))
+        (otherwise (push decorator misc-items))))
+    (when misc-items
+      (push (make-menu-from-command-table-menu
+             (nreverse misc-items) frame framem :label label :use-accelerators-p t)
+            menus))
+    (coerce (nreverse menus) 'vector)))
 
 (defmethod make-menu-from-command-table-menu
-    ((decorators <sequence>)
-     (frame (false-or <frame>)) (framem <frame-manager>)
+    ((decorators sequence) frame framem
      &key owner command-table label documentation resource-id
-          (mnemonic $unsupplied) (item-callback $unsupplied)
-          (use-accelerators? nil))
- (declare (dylan-results (menu <menu>)))
-  (let ((menu-items (make <stretchy-vector>))) (declare (dylan-type menu-items <stretchy-object-vector>)))
-  (with-frame-manager framem
-    (local (local-method button-for-command
-              ((decorator <command-decorator>)) (declare (dylan-results (button <menu-button>)))
-            (let ((command (decorator-object decorator))))
-            (multiple-value-bind (callback command) (callback-for-command command))
-            (make <push-menu-button>
-                 :command command
-                 :label (as <string> (decorator-label decorator))
-                 :value command
-                 :accelerator (and use-accelerators? (decorator-accelerator decorator))
-                 :mnemonic (decorator-mnemonic decorator)
-                 :documentation (decorator-documentation decorator)
-                 :resource-id (decorator-resource-id decorator)
-                 :enabled? (or (not frame) (command-enabled? command frame))
-                 :activate-callback
-                   (cond ((supplied? item-callback) item-callback)
-                   (t callback))))
-          (local-method menu-for-command-table
-              ((decorator <command-decorator>)) (declare (dylan-results (menu <menu>)))
-            (let ((comtab (decorator-object decorator))))
-            (make-menu-from-command-table-menu
-              (command-table-menu comtab) frame framem
-               :label (as <string> (decorator-label decorator))
-               :mnemonic (decorator-mnemonic decorator)
-               :documentation (decorator-documentation decorator)
-               :resource-id (decorator-resource-id decorator)
-               :command-table comtab
-               :use-accelerators? use-accelerators?))
-          ; Example:
-          ;  add-command-table-menu-item
-          ;    (command-table, symbol, <radio-box>, #f,
-          ;     items: #[#["Direct methods", #f], #["All methods", #t]],
-          ;     label-key: first, value-key: second,
-          ;     callback: method (g) sheet-frame(g).all-methods? := gadget-value(g) end)
-          (local-method component-for-box
-              ((decorator <command-decorator>) selection-mode)
-           (declare (dylan-results (menu-box <menu-box>)))
-            (let ((options (decorator-options decorator))))
-            (let ((items (get-property options :items :default (list)))))
-            (let ((callback (get-property options :callback))))
-            (let ((label-key (get-property options :label-key :default collection-gadget-default-label-key))))
-            (let ((value-key (get-property options :value-key :default collection-gadget-default-value-key))))
-            (let ((test (get-property options :test :default ==))))
-            (let ((update-callback (get-property options :update-callback))))
-            (let ((callback-args (cond ((eq selection-mode :|none|)
-                  (vector :activate-callback callback))
-                (t
-                  (vector :value-changed-callback callback))))))
-            (apply make <menu-box>
-                  :command callback
-                  :items items
-                  :selection-mode selection-mode
-                  :resource-id (decorator-resource-id decorator)
-                  :value (decorator-object decorator)
-                  :label-key label-key
-                  :value-key value-key :test test
-                  :update-callback update-callback
-                  callback-args))
-          (local-method collect-buttons
-              ((buttons <stretchy-object-vector>)) (declare (dylan-results))
-            (unless (empty? buttons)
-              (add! menu-items
-                   (make <push-menu-box>
-                        :children (as <simple-vector> buttons)))
-              (setf (size buttons) 0))))
-    (let ((buttons (make <stretchy-vector>))) (declare (dylan-type buttons <stretchy-object-vector>)))
-    (local (local-method do-decorators ((decorators <sequence>)) (declare (dylan-results))
-            (loop for decorator :: <command-decorator> in decorators do
-              (let ((type (decorator-type decorator))))
-              (dylan-select type
-                <function> , <command> =>
-                  (add! buttons (button-for-command decorator))
-                <command-table> =>
-                  (add! buttons (menu-for-command-table decorator))
-                <menu> =>
-                  ; Call the menu creation function to create the menu contents
-                  (let ((menu (make <menu>
-                                  :children (funcall (decorator-object decorator) frame)
-                                  :label (as <string> (decorator-label decorator))
-                                  :mnemonic (decorator-mnemonic decorator)
-                                  :documentation (decorator-documentation decorator)
-                                  :resource-id (decorator-resource-id decorator)))))
-                  (add! buttons menu)
-                <separator> =>
-                  (collect-buttons buttons)
-                  ; If the separator specifies a command table, that means we
-                  ; should "inline" it in the current menu right after the separator
-                  (when (instance? (decorator-object decorator) <command-table>)
-                    (do-decorators (command-table-menu (decorator-object decorator))))
-                <radio-box> =>
-                  (collect-buttons buttons)
-                  (add! menu-items (component-for-box decorator :|single|))
-                <check-box> =>
-                  (collect-buttons buttons)
-                  (add! menu-items (component-for-box decorator :|multiple|))
-                <push-box> =>
-                  (collect-buttons buttons)
-                  (add! menu-items (component-for-box decorator :|none|))))))
-    (do-decorators decorators)
-    (make <menu>
-         :owner owner
-         :label label
-         :command command-table
-         :mnemonic mnemonic
-         :documentation documentation
-         :resource-id resource-id
-         ; No need to group the last buttons...
-         :children (concatenate menu-items buttons))))
+          (mnemonic nil mnemonic-p) (item-callback nil item-callback-p)
+          (use-accelerators-p nil))
+  (let ((menu-items nil))
+    (call-with-optional-frame-manager
+     framem
+     (lambda ()
+       (labels ((button-for-command (decorator)
+                  (let ((command (decorator-object decorator)))
+                    (multiple-value-bind (callback command) (callback-for-command command)
+                      (make-menu-button
+                       :selection-mode :none
+                       :command command
+                       :label (decorator-label decorator)
+                       :value command
+                       :accelerator (and use-accelerators-p
+                                         (decorator-accelerator decorator))
+                       :mnemonic (decorator-mnemonic decorator)
+                       :documentation (decorator-documentation decorator)
+                       :resource-id (decorator-resource-id decorator)
+                       :enabled (or (not frame) (command-enabled-p command frame))
+                       :activate-callback (if item-callback-p item-callback callback)))))
+                (menu-for-command-table (decorator)
+                  (let ((comtab (decorator-object decorator)))
+                    (make-menu-from-command-table-menu
+                     (command-table-menu comtab) frame framem
+                     :label (decorator-label decorator)
+                     :mnemonic (decorator-mnemonic decorator)
+                     :documentation (decorator-documentation decorator)
+                     :resource-id (decorator-resource-id decorator)
+                     :command-table comtab :use-accelerators-p use-accelerators-p)))
+                ; Example:
+                ;  add-command-table-menu-item
+                ;    (command-table, symbol, <radio-box>, #f,
+                ;     items: #[#["Direct methods", #f], #["All methods", #t]],
+                ;     label-key: first, value-key: second,
+                ;     callback: method (g) sheet-frame(g).all-methods? := gadget-value(g) end)
+                (component-for-box (decorator selection-mode)
+                  (let* ((options (decorator-options decorator))
+                         (items (getf options :items #()))
+                         (callback (getf options :callback))
+                         (label-key (or (getf options :label-key)
+                                        #'collection-gadget-default-label-key))
+                         (value-key (or (getf options :value-key)
+                                        #'collection-gadget-default-value-key))
+                         (test (or (getf options :test) #'eq))
+                         (update-callback (getf options :update-callback)))
+                    (apply #'make-menu-box-pane
+                           :command callback
+                           :items items
+                           :selection-mode selection-mode
+                           :resource-id (decorator-resource-id decorator)
+                           :value (decorator-object decorator)
+                           :label-key label-key :value-key value-key :test test
+                           :update-callback update-callback
+                           (if (eq selection-mode :none)
+                               (list :activate-callback callback)
+                               (list :value-changed-callback callback)))))
+                (collect-buttons (buttons)
+                  (dolist (button (nreverse buttons)) (push button menu-items)))
+                (do-decorators (decorators)
+                  (let ((buttons nil))
+                    (dolist (decorator decorators)
+                      (case (decorator-kind decorator)
+                        ((function command)
+                         (push (button-for-command decorator) buttons))
+                        (command-table
+                         (push (menu-for-command-table decorator) buttons))
+                        (menu
+                         ; Call the menu creation function to create the menu contents
+                         (push (make-instance 'menu
+                                              :children (funcall (decorator-object decorator) frame)
+                                              :label (decorator-label decorator)
+                                              :mnemonic (decorator-mnemonic decorator)
+                                              :documentation (decorator-documentation decorator)
+                                              :resource-id (decorator-resource-id decorator))
+                               buttons))
+                        (separator
+                         (collect-buttons buttons)
+                         (setf buttons nil)
+                         (push (make-instance 'menu-separator) menu-items)
+                         ; If the separator specifies a command table, that means we
+                         ; should "inline" it in the current menu right after the separator
+                         (when (command-table-p (decorator-object decorator))
+                           (do-decorators (command-table-menu (decorator-object decorator)))))
+                        (radio-box
+                         (collect-buttons buttons) (setf buttons nil)
+                         (push (component-for-box decorator :single) menu-items))
+                        (check-box
+                         (collect-buttons buttons) (setf buttons nil)
+                         (push (component-for-box decorator :multiple) menu-items))
+                        (push-box
+                         (collect-buttons buttons) (setf buttons nil)
+                         (push (component-for-box decorator :none) menu-items))))
+                    ; No need to group the last buttons...
+                    (collect-buttons buttons))))
+         (do-decorators decorators))))
+    (make-instance 'menu
+                   :owner owner :label label :command command-table
+                   :mnemonic (and mnemonic-p mnemonic)
+                   :documentation documentation :resource-id resource-id
+                   :children (nreverse menu-items))))
 
 
 (defmethod make-command-tool-bar
-    ((framem <frame-manager>) (frame <simple-frame>)
-     &key (command-table (frame-command-table frame)))
- (declare (dylan-results (tool-bar (false-or <tool-bar>))))
+    (framem (frame simple-frame) &key (command-table (frame-command-table frame)))
   (when command-table
     ; An alist of #[command-table buttons]
     ; We do this in order to flatten out any command table inheritance,
     ; since tool bars are not hierarchical
-    (let ((comtab-buttons (make <stretchy-vector>))) (declare (dylan-type comtab-buttons <stretchy-object-vector>)))
-    (with-frame-manager framem
-      (local (local-method button-for-command
-                ((decorator <command-decorator>)) (declare (dylan-results (button <button>)))
-              (let ((command (decorator-object decorator))))
-              (multiple-value-bind (callback command) (callback-for-command command))
-              (make <push-button>
-                   :command command
-                   :value command
-                   :label (decorator-image decorator)
-                   :accelerator (decorator-accelerator decorator)
-                   :mnemonic (decorator-mnemonic decorator)
-                   ; The documentation is typically used as a "tool tip",
-                   ; so we use the item's label instead of the item's
-                   ; documentation since it looks so much better
-                   :documentation (as <string> (decorator-label decorator))
-                   :enabled? (or (not frame) (command-enabled? command frame))
-                   :activate-callback callback))
-            (local-method component-for-box
-                ((decorator <command-decorator>) selection-mode)
-             (declare (dylan-results (menu-box <menu-box>)))
-              (let ((options (decorator-options decorator))))
-              (let ((items (get-property options :items :default (list)))))
-              (let ((callback (get-property options :callback))))
-              (let ((label-key (get-property options :label-key
-                               :default collection-gadget-default-label-key))))
-              (let ((value-key (get-property options :value-key
-                               :default collection-gadget-default-value-key))))
-              (let ((test (get-property options :test :default ==))))
-              (make <menu-box>
-                   :command callback
-                   :items items
-                   :selection-mode selection-mode
-                   :resource-id (decorator-resource-id decorator)
-                   :value (decorator-object decorator)
-                   :label-key label-key
-                   :value-key value-key
-                   :test test
-                   :value-changed-callback callback))
-            (local-method collect-buttons ((command-table <standard-command-table>)) (declare (dylan-results))
-              (let ((entry (find-pair comtab-buttons command-table))))
-              (unless entry                ; do each command table only once
-                (let ((buttons (make <stretchy-vector>))))
-                (add! comtab-buttons (vector command-table buttons))
-                (loop for decorator :: <command-decorator> in command-table-menu (command-table) do
-                  (let ((type (decorator-type decorator))))
-                  (dylan-select type
-                    <function> , <command> =>
-                      (when (decorator-image decorator)
-                        (add! buttons (button-for-command decorator)))
-                    <command-table> =>
-                      (collect-buttons (decorator-object decorator))
-                    <menu> =>
-                      (error "Menus not supported in command-table tool bars")
-                    <separator> =>
-                      (when (instance? (decorator-object decorator) <command-table>)
-                        (collect-buttons (decorator-object decorator)))
-                    <radio-box> =>
-                      (when (decorator-image decorator)
-                        (add! buttons (component-for-box decorator :|single|)))
-                    <check-box> =>
-                      (when (decorator-image decorator)
-                        (add! buttons (component-for-box decorator :|multiple|)))
-                    <push-box> =>
-                      (when (decorator-image decorator)
-                        (add! buttons (component-for-box decorator :|none|))))))))
-      (collect-buttons command-table)
+    (let ((comtab-buttons nil))
+      (call-with-optional-frame-manager
+       framem
+       (lambda ()
+         (labels ((button-for-command (decorator)
+                    (let ((command (decorator-object decorator)))
+                      (multiple-value-bind (callback command) (callback-for-command command)
+                        (make-button
+                         :selection-mode :none :command command :value command
+                         :label (decorator-image decorator)
+                         :accelerator (decorator-accelerator decorator)
+                         :mnemonic (decorator-mnemonic decorator)
+                         ; The documentation is typically used as a "tool tip",
+                         ; so we use the item's label instead of the item's
+                         ; documentation since it looks so much better
+                         :documentation (decorator-label decorator)
+                         :enabled (or (not frame) (command-enabled-p command frame))
+                         :activate-callback callback))))
+                  (component-for-box (decorator selection-mode)
+                    (let* ((options (decorator-options decorator))
+                           (items (getf options :items #()))
+                           (callback (getf options :callback))
+                           (label-key (or (getf options :label-key)
+                                          #'collection-gadget-default-label-key))
+                           (value-key (or (getf options :value-key)
+                                          #'collection-gadget-default-value-key))
+                           (test (or (getf options :test) #'eq)))
+                      (make-instance
+                       (ecase selection-mode
+                         (:none 'push-box-pane) (:single 'radio-box-pane) (:multiple 'check-box-pane))
+                       :command callback :items items :selection-mode selection-mode
+                       :resource-id (decorator-resource-id decorator)
+                       :value (decorator-object decorator) :label-key label-key
+                       :value-key value-key :test test
+                       :activate-callback (and (eq selection-mode :none) callback)
+                       :value-changed-callback (and (not (eq selection-mode :none)) callback))))
+                  (collect-buttons (table)
+                    (let ((entry (assoc table comtab-buttons)))
+                      (unless entry                ; do each command table only once
+                        (let ((buttons nil))
+                          (setf entry (list table nil))
+                          (push entry comtab-buttons)
+                          (dolist (decorator (command-table-menu table))
+                            (case (decorator-kind decorator)
+                              ((function command)
+                               (when (decorator-image decorator)
+                                 (push (button-for-command decorator) buttons)))
+                              (command-table (collect-buttons (decorator-object decorator)))
+                              (menu (error "Menus not supported in command-table tool bars"))
+                              (separator
+                               (when (command-table-p (decorator-object decorator))
+                                 (collect-buttons (decorator-object decorator))))
+                              ((radio-box check-box push-box)
+                               (when (decorator-image decorator)
+                                 (push (component-for-box
+                                        decorator
+                                        (case (decorator-kind decorator)
+                                          (radio-box :single) (check-box :multiple)
+                                          (push-box :none)))
+                                       buttons)))))
+                          (setf (second entry) (nreverse buttons)))))))
+           (collect-buttons command-table))))
       ; Each command table gets its own closely spaced vbox
-      (let ((boxes (make <stretchy-vector>))))
-      (loop for entry in comtab-buttons do
-        (let ((buttons (aref entry 1))))
-        (unless (empty? buttons)
-          (add! boxes (make <row-layout>
-                           :children buttons
-                                 :x-spacing 0))))
-      (funcall ; Now make the tool bar with a little space between vboxes
-      make <tool-bar>
-           :child (make <row-layout>
-                       :children boxes
-                       :x-spacing 2)))))
+      (let ((boxes (loop for entry in (nreverse comtab-buttons)
+                         for buttons = (second entry)
+                         when buttons collect
+                         (make-instance 'row-layout :children buttons :x-spacing 0))))
+        ; Now make the tool bar with a little space between vboxes
+        (when boxes
+          (make-instance 'tool-bar-pane
+                         :child (make-instance 'row-layout :children boxes :x-spacing 2)))))))
 
 
+(defgeneric do-frame-commands
+    (function frame &key test menu-bar-p tool-bar-p owned-menus-p))
 (defmethod do-frame-commands
-    ((function <function>) (frame <frame>)
-     &key (test <function> identity)
-          (menu-bar? t) (tool-bar? t) (owned-menus? t))
- (declare (dylan-results))
-  (local (local-method maybe-do-sheet-command (sheet) (declare (dylan-results))
-          (when (gadget? sheet)
-            (let ((command (gadget-command sheet))))
-            (cond ((and command (test command))
-              (function sheet command))))))
-  (when menu-bar?
-    (let ((menu-bar (frame-menu-bar frame))))
-    (when menu-bar
-      (do-sheet-tree maybe-do-sheet-command menu-bar)))
-  (when tool-bar?
-    (let ((tool-bar (frame-tool-bar frame))))
-    (when tool-bar
-      (do-sheet-tree maybe-do-sheet-command tool-bar)))
-  (when owned-menus?
-    (loop for menu in frame-owned-menus (frame) do
-      (do-sheet-tree maybe-do-sheet-command menu))))
+    (function (frame frame) &key (test #'identity) (menu-bar-p t)
+                                  (tool-bar-p t) (owned-menus-p t))
+  (labels ((maybe-do-sheet-command (sheet)
+             (when (typep sheet 'gadget)
+               (let ((command (gadget-command sheet)))
+                 (when (and command (funcall test command))
+                   (funcall function sheet command))))))
+    (when menu-bar-p
+      (let ((menu-bar (frame-menu-bar frame)))
+        (when menu-bar (do-sheet-tree #'maybe-do-sheet-command menu-bar))))
+    (when tool-bar-p
+      (let ((tool-bar (frame-tool-bar frame)))
+        (when tool-bar (do-sheet-tree #'maybe-do-sheet-command tool-bar))))
+    (when owned-menus-p
+      (map nil (lambda (menu) (do-sheet-tree #'maybe-do-sheet-command menu))
+           (copy-seq (frame-owned-menus frame)))))
+  (values))
 
 ; Map over all gadgets corresponding to a command.  Command might be a
 ; command, a command function, or even a command table.  Note that this
 ; won't find sub-menus that were added with a type of <menu>.
+(defgeneric do-command-menu-gadgets
+    (function frame command &key menu-bar-p tool-bar-p owned-menus-p))
 (defmethod do-command-menu-gadgets
-    ((function <function>) (frame <frame>)
-     (command (type-union <command> <function> <command-table>))
-     &key (menu-bar? t) (tool-bar? t) (owned-menus? t))
- (declare (dylan-results))
+    (function (frame frame) command &key (menu-bar-p t) (tool-bar-p t)
+                                      (owned-menus-p t))
   (do-frame-commands
-    (lambda ((gadget <gadget>) gcommand)
-       (cond ((or (equal gcommand command)
-             (and (instance? gcommand <functional-command>)
-                  (equal (command-function gcommand) command)))
-         (function gadget)))) frame
-     :menu-bar? menu-bar? :tool-bar? tool-bar? :owned-menus? owned-menus?))
-
-(defmethod do-command-menu-gadgets
-    ((function <function>) (frame <frame>)
-     (command (subclass <command>))
-     &key (menu-bar? t) (tool-bar? t) (owned-menus? t))
- (declare (dylan-results))
-  (do-frame-commands
-    (lambda ((gadget <gadget>) gcommand)
-       (cond ((or (or (equal gcommand command)
-             (and (instance? gcommand <class>)
-                  (subtype? gcommand command)))
-             (and (instance? gcommand <list>)
-                  (subtype? (head gcommand) command)))
-         (function gadget)))) frame
-     :menu-bar? menu-bar? :tool-bar? tool-bar? :owned-menus? owned-menus?))
+   (lambda (gadget gcommand)
+     (when (or (equal gcommand command)
+               (and (typep gcommand 'functional-command)
+                    (equal (command-function gcommand) command))
+               (and (or (typep command 'class) (symbolp command))
+                    (or (and (or (typep gcommand 'class) (symbolp gcommand))
+                             (subtypep gcommand command))
+                        (and (consp gcommand) (subtypep (car gcommand) command)))))
+       (funcall function gadget)))
+   frame :menu-bar-p menu-bar-p :tool-bar-p tool-bar-p :owned-menus-p owned-menus-p))
 
 
 ;/ Keystroke accelerators
 
-(defmethod do-command-table-accelerators
-    ((function <function>) (command-table <standard-command-table>)
-     &key accelerator (do-inherited? nil)) (declare (dylan-results))
-  (dynamic-extent function)
-  (do-command-table-inheritance
-    (lambda (comtab)
-       (loop for decorator :: <command-decorator> in command-table-menu (comtab) do
-         (when (and (decorator-accelerator decorator)
-               (or (not accelerator)
-                  (equal (decorator-accelerator decorator) accelerator)))
-           (function decorator comtab))))
-     command-table
-     :do-inherited? do-inherited?))
+(defparameter +command-gesture-modifiers+ '(:shift :control :alt :meta :super :hyper))
 
-(defmethod command-table-accelerators
-    ((command-table <standard-command-table>))
- (declare (dylan-results (accelerators <vector>)))
-  (or (%accelerators command-table)
-  (progn
-      (let ((accelerators (make <stretchy-vector>))) (declare (dylan-type accelerators <stretchy-object-vector>)))
-      (loop for decorator :: <command-decorator> in command-table-menu (command-table) do
-        (let ((accelerator (decorator-accelerator decorator))))
-        (when (and (supplied? accelerator) accelerator)
-          (add! accelerators accelerator)))
-      (setf (%accelerators command-table) accelerators)
-      accelerators)))
+(defun normalize-command-gesture (gesture)
+  "Return a canonical accelerator without changing its public stored form.
+Modifiers are ordered and aliases folded; character keys compare case-insensitively."
+  (let* ((items (if (listp gesture) gesture (list gesture)))
+         (key (car (last items)))
+         (modifiers (butlast items)))
+    (when (characterp key) (setf key (char-downcase key)))
+    (setf modifiers
+          (remove-duplicates
+           (mapcar (lambda (modifier)
+                     (case modifier
+                       ((:ctrl :control) :control)
+                       ((:option :alt) :alt)
+                       ((:m :meta) :meta)
+                       ((:s :shift) :shift)
+                       (otherwise modifier))) modifiers)
+           :test #'eq))
+    (let ((ordered (remove-if-not (lambda (modifier) (member modifier modifiers))
+                                  +command-gesture-modifiers+))
+          (unknown (remove-if (lambda (modifier)
+                                (member modifier +command-gesture-modifiers+))
+                              modifiers)))
+      (if (or ordered unknown)
+          (append ordered unknown (list key))
+          key))))
+
+(defun do-command-table-accelerators (function table &key accelerator do-inherited)
+  "Call FUNCTION with each matching decorator and its owner in menu order."
+  (let ((accelerator (and accelerator (normalize-command-gesture accelerator))))
+    (do-command-table-menu-items
+     (lambda (item owner)
+       (let ((key (decorator-accelerator item)))
+         (when (and key (or (not accelerator)
+                            (equal (normalize-command-gesture key) accelerator)))
+           (funcall function item owner))))
+     table :do-inherited do-inherited)))
+
+(defun command-table-accelerators (table)
+  (or (%accelerators table)
+      (setf (%accelerators table)
+            (coerce (remove nil (mapcar #'decorator-accelerator (command-table-menu table))) 'vector))))
+
+(defun find-command-by-accelerator (table accelerator &key (do-inherited t))
+  "Return the first matching command and owner. Gesture keys compare with EQUAL."
+  (when accelerator
+    (do-command-table-accelerators
+     (lambda (item owner)
+       (when (member (decorator-type item) '(command function))
+         (return-from find-command-by-accelerator (values (decorator-object item) owner))))
+     table :accelerator accelerator :do-inherited do-inherited)))
+
+(defun execute-accelerator (table accelerator &rest initargs)
+  "Forward INITARGS to EXECUTE-COMMAND-TYPE on an enabled match; otherwise NIL."
+  (let ((command (find-command-by-accelerator table accelerator))
+        (server (getf initargs :server)))
+    (when (and command
+               (or (not (typep server 'frame))
+                   (command-enabled-p command server)))
+      (apply #'execute-command-type command initargs))))
 
 
 ;/ Stubs for command line names
 
-(defgeneric add-command-line-name
-    ((command-table <command-table>) command command-name) (declare (dylan-modifiers open))) (=>)
+(defgeneric add-command-line-name (command-table command command-name))
 
-(defgeneric remove-command-line-name
-    ((command-table <command-table>) command-name) (declare (dylan-modifiers open))) (=>)
+(defgeneric remove-command-line-name (command-table command-name))
 
-(defgeneric do-command-line-names
-    ((function <function>) (command-table <command-table>) &key do-inherited?) (declare (dylan-modifiers open))) (=>)
+(defgeneric do-command-line-names (function command-table &key label name do-inherited))
+(defgeneric command-line-name-for-command (command command-table &key error-p))
+(defgeneric command-table-completion-alist (command-table))
+
+;;; Runnable CL storage for the operations whose original command-line layer
+;;; remains quoted below. Names are sorted, case-insensitive (NAME, COMMAND)
+;;; entries; the primary name in COMMAND-TABLE-COMMANDS is retained separately.
+(defmethod add-command-line-name
+    ((table command-table) command command-name)
+  (check-type command-name string)
+  (unless (typep table 'standard-command-table)
+    (error "~S does not provide command-line-name storage" table))
+  (let ((commands (command-table-commands table)))
+    ; Make the command directly accessible in the command table, but
+    ; don't change the primary name if there already is one
+    (unless (stringp (gethash command commands))
+      (setf (gethash command commands) command-name)))
+  ;--- Use binary insertion on command line names (completion aarrays)
+  (remove-command-line-name table command-name)
+  (setf (%command-line-names table)
+        (sort (copy-list (%command-line-names table)) #'string-lessp :key #'first))
+  (push (list command-name command) (%command-line-names table))
+  (setf (%command-line-names table)
+        (sort (%command-line-names table) #'string-lessp :key #'first))
+  (incf *completion-cache-tick*)
+  command-name)
+
+(defmethod remove-command-line-name ((table command-table) command-name)
+  ;--- Use binary deletion on command line names (completion aarrays)
+  (when (typep table 'standard-command-table)
+    (let* ((names (%command-line-names table))
+           (entry (find command-name names :key #'first :test #'string-equal)))
+      (when entry
+        (let ((command (second entry))
+              (commands (command-table-commands table)))
+          (when (string-equal command-name (gethash command commands))
+            ; Remove the primary command-line name for this command,
+            ; but don't claim that the command does not exist
+            (setf (gethash command commands) t)))
+        (setf (%command-line-names table) (remove entry names))
+        (incf *completion-cache-tick*)
+        command-name))))
+
+(defmethod do-command-line-names
+    (function (table command-table) &key label name (do-inherited nil))
+  (let ((label (or label name)))                ; for compatibility
+    (do-command-table-inheritance
+     (lambda (comtab)
+       (when (typep comtab 'standard-command-table)
+         (dolist (entry (%command-line-names comtab))
+           (when (or (not label) (string-equal (first entry) label))
+             (funcall function (first entry) (second entry) comtab)))))
+     table :do-inherited do-inherited))
+  (values))
+
+(defun command-name-from-command (command)
+  (let ((name (typecase command
+                (symbol command)
+                (class (class-name command))
+                (command (class-name (class-of command)))
+                (otherwise (return-from command-name-from-command nil)))))
+    (and name (string-capitalize (substitute #\Space #\- (string-downcase (symbol-name name)))))))
+
+(defmethod command-line-name-for-command
+    (command (table command-table) &key (error-p t))
+  (do-command-table-inheritance
+   (lambda (comtab)
+     (let ((name (gethash command (command-table-commands comtab))))
+       (when (stringp name) (return-from command-line-name-for-command name))))
+   table :do-inherited t)
+  (case error-p
+    ((nil) nil)
+    (:create
+     ;---*** this can't work
+     (command-name-from-command command))
+    (otherwise
+     (error "The command ~S has no command line name in ~S" command table))))
+
+(defmethod command-table-completion-alist ((table command-table))
+  (when (and (typep table 'standard-command-table)
+             (or (not (%completion-alist table))
+                 (> *completion-cache-tick* (%completion-alist-tick table))))
+    (let ((entries nil))
+      (do-command-table-inheritance
+       (lambda (comtab)
+         (when (typep comtab 'standard-command-table)
+           (dolist (entry (%command-line-names comtab)) (push entry entries))))
+       table :do-inherited t)
+      (setf (%completion-alist table)
+            (coerce (sort (remove-duplicates entries :test #'eq :key #'second)
+                          #'string-lessp :key #'first)
+                    'vector)
+            (%completion-alist-tick table) *completion-cache-tick*)))
+  (or (and (typep table 'standard-command-table) (%completion-alist table)) #()))
 
 #|
 //--- All of this belongs in a command-line layer
@@ -1068,16 +1065,77 @@ end command-table-completion-alist;
 |#
 
 
-/// Stubs for presentation translators
+; /// Stubs for presentation translators
 
-(defgeneric add-presentation-translator
-    ((command-table <command-table>) translator &key error?) (declare (dylan-modifiers open))) (=>)
+(defgeneric presentation-translator-name (translator))
+(defgeneric add-presentation-translator (command-table translator &key errorp))
 
-(defgeneric remove-presentation-translator
-    ((command-table <command-table>) translator-name) (declare (dylan-modifiers open))) (=>)
+(defgeneric remove-presentation-translator (command-table translator-name))
 
-(defgeneric do-presentation-translators
-    ((function <function>) (command-table <command-table>) &key do-inherited?) (declare (dylan-modifiers open))) (=>)
+(defgeneric do-presentation-translators (function command-table &key name do-inherited))
+
+;;; Command tables own translator registration even though translator lookup is
+;;; implemented by the presentation layer. Registration is inheritance-safe and
+;;; invalidates both local and global lookup caches.
+(defmethod add-presentation-translator
+    ((table command-table) translator &key (errorp t))
+  (let ((name (presentation-translator-name translator)))
+    (unless (typep table 'standard-command-table)
+      (error "~S does not provide presentation-translator storage" table))
+    (let* ((translators (command-table-translators table))
+           (old (find name translators :key #'presentation-translator-name :test #'eq)))
+      (when (and old errorp)
+        (cerror "Remove the translator and proceed"
+                "The translator ~S is already present in ~S" name table))
+      (if old
+          (setf (command-table-translators table)
+                (mapcar (lambda (entry) (if (eq entry old) translator entry)) translators))
+          (setf (command-table-translators table) (append translators (list translator)))))
+    ; Maybe one day we'll do incremental updating of the cache.  That day
+    ; is not today.
+    (clrhash (%translators-cache table))
+    (incf *translators-cache-tick*)
+    translator))
+
+(defmethod remove-presentation-translator ((table command-table) translator-name)
+  (when (typep table 'standard-command-table)
+    (let* ((translators (command-table-translators table))
+           (translator (if (symbolp translator-name)
+                           (find translator-name translators
+                                 :key #'presentation-translator-name :test #'eq)
+                           translator-name)))
+      (when (and translator (member translator translators))
+        (setf (command-table-translators table) (remove translator translators))
+        (clrhash (%translators-cache table))
+        (incf *translators-cache-tick*)
+        translator))))
+
+(defmethod do-presentation-translators
+    (function (table command-table) &key name (do-inherited nil))
+  (do-command-table-inheritance
+   (lambda (comtab)
+     (when (typep comtab 'standard-command-table)
+       (dolist (translator (command-table-translators comtab))
+         (when (or (not name) (eq (presentation-translator-name translator) name))
+           (funcall function translator comtab)))))
+   table :do-inherited do-inherited)
+  (values))
+
+(defun remove-presentation-translator-entirely (name)
+  (maphash (lambda (table-name table)
+             (declare (ignore table-name))
+             (remove-presentation-translator table name))
+           *command-tables*)
+  (values))
+
+(defun clear-presentation-translator-caches ()
+  (maphash (lambda (name table)
+             (declare (ignore name))
+             (when (typep table 'standard-command-table)
+               (clrhash (%translators-cache table))))
+           *command-tables*)
+  (incf *translators-cache-tick*)
+  (values))
 
 #|
 //--- All of this belongs in a presentation layer
@@ -1165,7 +1223,7 @@ end method clear-presentation-translator-caches;
 |#
 
 
-/// Simple command-defining macrology
+; /// Simple command-defining macrology
 
 #|
 //---*** Not yet...

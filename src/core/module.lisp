@@ -6,26 +6,22 @@
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
 ; The DUIM API library, exports all core API functionality
-(define-module duim
+(defpackage #:cluim
   ; Use all the API modules, exporting their contents
-  use duim-geometry , :export all
-  use duim-dcs , :export all
-  use duim-sheets , :export all
-  use duim-graphics , :export all
-  use duim-layouts , :export all
-  use duim-gadgets , :export all
-  use duim-frames , :export all
-  use duim-recording , :export all)
+  (:use #:cl)
+  (:nicknames #:duim)
+  (:export #:port #:medium #:*port* #:*default-port-class*
+           #:run-frame #:close-frame #:frame-running-p #:repaint-sheet #:repaint
+           #:simple-frame #:frame-title #:frame-width #:frame-height
+           #:frame-layout #:frame-port #:start-frame #:exit-frame
+           #:sheet #:sheet-frame #:sheet-parent #:sheet-children #:sheet-bounds
+           #:relayout-frame #:sheet-to-window #:window-to-sheet
+           #:compose-space #:allocate-space #:column-layout #:drawing-pane
+           #:gadget #:label #:push-button #:gadget-label #:activate-gadget
+           #:paint-sheet #:draw-text #:draw-line #:draw-rectangle))
 
 ; An implementor's library, exports all internal functionality
-(define-module duim-internals
+(defpackage #:cluim.internals
   ; Use all the internal modules, exporting their contents
-  use duim-utilities , :export all
-  use duim-geometry-internals , :export all
-  use duim-dcs-internals , :export all
-  use duim-sheets-internals , :export all
-  use duim-graphics-internals , :export all
-  use duim-layouts-internals , :export all
-  use duim-gadgets-internals , :export all
-  use duim-frames-internals , :export all
-  use duim-recording-internals , :export all)
+  (:use #:cl #:cluim)
+  (:nicknames #:duim-internals))

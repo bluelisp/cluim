@@ -5,87 +5,73 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-module duim-imports
+(in-package #:cluim)
+
   ; Export useful functionality that DUIM needs from other libraries
-  use common-extensions ,
-    :exclude (dylan-brace position) ,
-    :export all
-  use dylan-extensions ,
-    :import (dylan-brace <byte-character>
-              <keyboard-interrupt>
-              without-bounds-checks
-              element-no-bounds-check
-              element-no-bounds-check-setter
-              element-range-error) ,
-    :export all
-  use simple-debugging , :export all
-  use simple-format , :export all
-  use threads , :export all
-  use transcendentals , :export all
-  use table-extensions , :exclude (dylan-brace tabling) , :export all
-  use plists , :export all)
+(publish-interface '(format gethash remhash getf remf get-internal-real-time
+                     internal-time-units-per-second) :cluim.imports)
 
-(define-module duim-utilities
-  use dylan
-  use duim-imports
-
+(publish-interface
+ '(
   ; Debug support
-  export *debug-duim-function* ,
-         duim-debug-message
+  *debug-duim-function*
+  duim-debug-message
 
   ;--- Per-thread (i.e., dynamically bindable) slots
-  export thread-slot-definer
+  define-thread-slot
 
   ;--- A bit more support for threads
-  export destroy-thread
+  destroy-thread
 
   ; Floating point constants
-  export $pi , $2pi , $pi/2
+  $pi $2pi $pi/2
 
   ; "Declarations"
-  export dynamic-extent
+  dynamic-extent
 
   ; Protocol definer
-  export protocol-class-definer ,
-         protocol-predicate-definer ,
-         protocol-definer
+  define-protocol-class
+  define-protocol-predicate
+  define-protocol protocol-operations
 
   ; Useful stuff
-  export inc! , dec! ,
-         min! , max! ,
-         push! , pop! ,
-         swap! ,
-         destructuring-let ,
-         simple-restart-loop ,
-         with-abort-restart ,
-         with-abort-restart-loop ,
-         with-restart ,
-         with-simple-restart ,
-         warn
+  inc! dec!
+  min! max!
+  push! pop!
+  swap!
+  destructuring-let
+  simple-restart-loop
+  with-abort-restart
+  with-abort-restart-loop
+  with-restart
+  with-simple-restart
+  duim-warn
 
   ; Characters and strings
-  create char-equal? , char-less? , char-greater? ,
-         string-equal? , string-less? , string-greater? ,
-         alpha-char? , digit-char? , alphanumeric-char? ,
-         upper-case? , lower-case? ,
-         graphic-char? , standard-char? , whitespace-char? ,
-         string-capitalize , string-capitalize! ,
-         string-pluralize , string-a-or-an
+  ascii-char-equal ascii-char-less ascii-char-greater
+  ascii-string-equal ascii-string-less ascii-string-greater
+  ascii-alpha-char-p ascii-digit-char-p ascii-alphanumeric-char-p
+  ascii-upper-case-p ascii-lower-case-p
+  ascii-graphic-char-p ascii-standard-char-p whitespace-char-p
+  ascii-string-capitalize string-capitalize!
+  string-pluralize string-a-or-an
 
   ; Stack allocation
-  export with-stack-list , evacuate-list ,
-         with-stack-object , evacuate-object ,
-         with-stack-vector , evacuate-vector
+  with-stack-list evacuate-list
+  with-stack-object evacuate-object
+  with-stack-vector evacuate-vector
 
-  export gethash , gethash-setter ,
-         remhash ,
-         <string-or-object-table> ,
-         substitute , substitute! ,
-         insert-at! , remove-at! ,
-         find-pair ,
-         position , count ,
-         make-array-from-contents , fill-array! ,
-         range-check
+  table-entry remove-entry
+  string-or-object-table
+  sequence-substitute substitute!
+  insert-at remove-at
+  find-pair
+  sequence-position sequence-count
+  make-array-from-contents fill-array
+  range-check
 
   ;--- Need a way to cheaply get the current time in microseconds
-  export get-internal-real-time)
+  internal-real-time-microseconds)
+ :cluim.utilities :cluim.internals)
+
+(export 'internal-real-time-microseconds)

@@ -7,212 +7,170 @@
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
 ;/ Debug support
 
-(defparameter *debug-duim-function* nil (declare (dylan-type *debug-duim-function* (false-or <function>))))
+(in-package #:cluim)
+
+(export '(*debug-duim-function* duim-debug-message duim-warn
+          $pi $2pi $pi/2 table-entry remove-entry string-or-object-table
+          substitute! sequence-substitute range-check insert-at remove-at
+          find-pair sequence-count sequence-position make-array-from-contents fill-array))
+
+(defvar *debug-duim-function* nil)
 
 (defun duim-debug-message
-    ((message <string>) &rest args) (declare (dylan-results))
-  (let ((message-function *debug-duim-function*)))
-  (cond (message-function
-    (apply message-function message args))))
+    (message &rest args)
+  (let ((message-function *debug-duim-function*))
+    (when message-function
+      (apply message-function message args)))
+  (values))
 
 
 ;/ Numeric constants
 
 ; Various forms of pi, as single floats
-(defconstant $pi $single-pi (declare (dylan-type $pi <single-float>)))
-(defconstant $2pi (* $single-pi 2) (declare (dylan-type $2pi <single-float>)))
-(defconstant $pi/2 (/ $single-pi 2) (declare (dylan-type $pi/2 <single-float>)))
+(defconstant $pi (float pi 1f0))
+(defconstant $2pi (* $pi 2))
+(defconstant $pi/2 (/ $pi 2))
 
 
 ;/ Simpler table accessors
 
-(defun gethash
-    ((table <table>) key &key (default nil)) (declare (dylan-results value (found? <boolean>)))
-  (let ((value (element table key :default $unfound))))
-  (cond ((eq value $unfound)
-    (values default nil))
-  (t
-    (values value t))))
+(defgeneric entry-storage (table key))
 
-(defun gethash-setter
-    (value (table <table>) key) (declare (dylan-modifiers inline)) (declare (dylan-results value))
-  (setf (aref table key) value))
+(defmethod entry-storage ((table hash-table) key)
+  (declare (ignore key))
+  table)
 
-(defun remhash ((table <table>) key) (declare (dylan-modifiers inline)) (declare (dylan-results))
-  (remove-key! table key))
+(defun table-entry
+    (table key &key (default nil))
+  (gethash key (entry-storage table key) default))
+
+(defun (setf table-entry)
+    (value table key &key default)
+  (declare (ignore default))
+  (setf (gethash key (entry-storage table key)) value))
+
+(defun remove-entry (table key)
+  (remhash key (entry-storage table key))
+  (values))
 
 
 ;/ New table subclass
 
 ; This hashes objects as normal, except for <string>s, which compare and
 ; hash as for <string-table>.
-(defclass <string-or-object-table> (<table>) ())
+(defclass string-or-object-table ()
+  ((strings :initform (make-hash-table :test 'equal) :reader string-entries)
+   (objects :initform (make-hash-table :test 'eql) :reader object-entries)))
 
-(defmethod table-protocol
-    ((table <string-or-object-table>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (test-function <function>) (hash-function <function>)))
-  (values (lambda (obj1 obj2) (declare (dylan-results (equal? <boolean>)))
-           (cond ((and (instance? obj1 <string>) (instance? obj1 <string>))
-             (equal obj1 obj2))
-           (t
-             (eq obj1 obj2))))
-         (lambda
-             (key (initial-state <hash-state>))
-          (declare (dylan-results (id <integer>) (result-state <hash-state>)))
-           (cond ((instance? key <string>)
-             (string-hash key initial-state))
-           (t
-             (object-hash key initial-state))))))
+(defmethod entry-storage
+    ((table string-or-object-table) key)
+  (if (stringp key)
+      (string-entries table)
+      (object-entries table)))
 
 
 ;/ Sequence hacking
 
-(defun substitute! (sequence old new) (declare (dylan-modifiers inline)) (declare (dylan-results sequence))
-  (replace-elements! sequence (curry = old) (lambda (old) (ignore old) new)))
+(defun substitute! (sequence old new)
+  (nsubstitute new old sequence :test #'equal))
 
-(defun substitute (sequence old new) (declare (dylan-modifiers inline)) (declare (dylan-results sequence))
-  (substitute! (copy-sequence sequence) old new))
+(defun sequence-substitute (sequence old new)
+  (substitute! (copy-seq sequence) old new))
 
 
 (defun range-check
-    ((sequence <sequence>) (_size <integer>) (_start <integer>) (_end <integer>)) (declare (dylan-modifiers inline)) (declare (dylan-results))
-  (when (or (< _start 0) (> _start _size))
-    (element-range-error sequence _start))
-  (when (or (< _end 0) (> _end _size))
-    (element-range-error sequence _end)))
+    (sequence size start end)
+  (unless (<= 0 start end size)
+    (error "Invalid range [~D, ~D) for ~S of size ~D." start end sequence size))
+  (values))
 
 
-(defmethod insert-at!
-    ((sv <stretchy-object-vector>) item index)
- (declare (dylan-results (sv <stretchy-object-vector>)))
-  (local (local-method move-up
-            ((sv <stretchy-object-vector>) (index <integer>)) (declare (dylan-results))
-          (without-bounds-checks
-            (loop for i :: <integer> from (size (sv) - 1) to (index + 1) by -1 do
-              (setf (aref sv i) (aref sv (- i 1)))))))
-  (dylan-select index
-    :|start| =>
-      (setf (size sv) (+ (size sv) 1))
-      (move-up sv 0)
-      (setf (aref sv 0) item)
-    :|end| =>
-      (add! sv item)
-    otherwise =>
-      (setf (size sv) (+ (size sv) 1))
-      (move-up sv index)
-      (setf (aref sv index) item))
+(defun vector-index (index last)
+  (let ((offset (case index (:start 0) (:end last) (otherwise index))))
+    (unless (and (integerp offset) (<= 0 offset last))
+      (error 'type-error :datum index :expected-type `(integer 0 ,last)))
+    offset))
+
+(defgeneric insert-at (sv item index))
+(defmethod insert-at
+    ((sv vector) item index)
+  (let* ((size (length sv))
+         (offset (vector-index index size)))
+    (vector-push-extend item sv)
+    (replace sv sv :start1 (1+ offset) :start2 offset :end2 size)
+    (setf (aref sv offset) item))
   sv)
 
-(defmethod remove-at!
-    ((sv <stretchy-object-vector>) index)
- (declare (dylan-results (sv <stretchy-object-vector>)))
-  (local (local-method move-down
-            ((sv <stretchy-object-vector>) (index <integer>)) (declare (dylan-results))
-          (without-bounds-checks
-            (loop for i :: <integer> from index to (size (sv) - 2) do
-              (setf (aref sv i) (aref sv (+ i 1)))))))
-  (dylan-select index
-    :|start| => (move-down sv 0)
-    :|end| => nil
-    otherwise => (move-down sv index))
-  (setf (size sv) (- (size sv) 1))
+(defgeneric remove-at (sv index))
+(defmethod remove-at
+    ((sv vector) index)
+  (let ((offset (vector-index index (1- (length sv)))))
+    (replace sv sv :start1 offset :start2 (1+ offset))
+    (vector-pop sv))
   sv)
 
 
+(defgeneric find-pair (sequence item &key test))
 (defmethod find-pair
-    ((sequence <sequence>) item &key (test ==)) (declare (dylan-results result))
-  (block return
-    (loop for pair in sequence do
-      (when (and pair (test (aref pair 0) item))
-        (return pair)))
-    nil))
+    ((sequence sequence) item &key (test #'eql))
+  (find-if (lambda (pair) (and pair (funcall test (elt pair 0) item))) sequence))
 
 
-(defmethod count
-    (predicate (sequence <sequence>)) (declare (dylan-results (count <integer>)))
-  (let ((c 0)))
-  (loop for item in sequence do
-    (when (predicate item)
-      (inc! c)))
-  c)
+(defgeneric sequence-count (predicate sequence))
+(defmethod sequence-count
+    (predicate (sequence sequence))
+  (count-if predicate sequence))
 
 
 (defun primitive-position
-    ((sequence <sequence>) item
-     &key (test ==)
-          :start (_start <integer> 0) :end (_end <integer> (size sequence))) (declare (dylan-modifiers inline))
- (declare (dylan-results (index (false-or <integer>))))
-  (range-check sequence (size sequence) _start _end)
-  (block return
-    (without-bounds-checks
-      (loop for i :: <integer> = _start then i + 1 ,
-           :until i = _end do
-        (when (test item (aref sequence i))
-          (return i))))
-    nil))
+    (sequence item
+     &key (test #'eql)
+          (start 0) (end (length sequence)))
+  (range-check sequence (length sequence) start end)
+  (position item sequence :test test :start start :end end))
 
-(defmethod position
-    ((sequence <sequence>) item
-     &key (test ==)
-          :start (_start <integer> 0) :end (_end <integer> (size sequence)))
- (declare (dylan-results (index (false-or <integer>))))
-  (primitive-position sequence item :test test :start _start :end _end))
-
-(defmethod position
-    ((vector <simple-object-vector>) item
-     &key (test ==)
-          :start (_start <integer> 0) :end (_end <integer> (size vector))) (declare (dylan-modifiers sealed))
- (declare (dylan-results (index (false-or <integer>))))
-  (primitive-position vector item :test test :start _start :end _end))
-
-(defmethod position
-    ((vector <stretchy-object-vector>) item
-     &key (test ==)
-          :start (_start <integer> 0) :end (_end <integer> (size vector))) (declare (dylan-modifiers sealed))
- (declare (dylan-results (index (false-or <integer>))))
-  (primitive-position vector item :test test :start _start :end _end))
-
-(defmethod position
-    ((string <byte-string>) item
-     &key (test ==)
-          :start (_start <integer> 0) :end (_end <integer> (size string))) (declare (dylan-modifiers sealed))
- (declare (dylan-results (index (false-or <integer>))))
-  (primitive-position string item :test test :start _start :end _end))
+(defgeneric sequence-position (sequence item &key test start end))
+(defmethod sequence-position
+    ((sequence sequence) item
+     &key (test #'eql)
+          (start 0) (end (length sequence)))
+  (primitive-position sequence item :test test :start start :end end))
 
 
 ;/ Array hacking
 
 ; Makes and fills a 2d-array from contents, which is a sequence of sequences
+(defgeneric make-array-from-contents (contents))
 (defmethod make-array-from-contents
-    ((contents <sequence>)) (declare (dylan-results (array <array>)))
-  (let ((nrows (size contents))) (declare (dylan-type nrows <integer>)))
-  (let ((ncols (reduce (lambda (v x) (max v (size x))) 0 contents))) (declare (dylan-type ncols <integer>)))
-  (let ((array (make <array> :dimensions (list nrows ncols)))) (declare (dylan-type array <array>)))
-  (loop for row :: <integer> from 0 below nrows do
-    (let ((subcontents (aref contents row))))
-    (loop for col :: <integer> from 0 below min (size (subcontents) , ncols) do
-      (setf (aref array row col) (aref subcontents col))))
-  array)
+    ((contents sequence))
+  (let* ((nrows (length contents))
+         (ncols (reduce #'max contents :key #'length :initial-value 0))
+         (array (make-array (list nrows ncols) :initial-element nil))
+         (row 0))
+    (map nil (lambda (subcontents)
+               (let ((col 0))
+                 (map nil (lambda (item)
+                            (setf (aref array row col) item)
+                            (incf col)) subcontents))
+               (incf row)) contents)
+    array))
 
 ; Fills a 2d-array from a sequence
-(defmethod fill-array!
-    ((array <array>) (sequence <sequence>)) (declare (dylan-results (array <array>)))
-  (let ((ncols (dimension array 1))) (declare (dylan-type ncols <integer>)))
-  (let ((row 0)) (declare (dylan-type row <integer>)))
-  (let ((col 0)) (declare (dylan-type col <integer>)))
-  (fill! array nil)
-  (loop for item in sequence do
-    (setf (aref array row col) item)
-    (inc! col)
-    (when (equal col ncols)
-      (setf col 0)
-      (inc! row)))
+(defgeneric fill-array (array sequence))
+(defmethod fill-array
+    ((array array) (sequence sequence))
+  (let ((offset 0))
+    (map nil (lambda (item)
+               (setf (row-major-aref array offset) item)
+               (incf offset)) sequence)
+    (loop for index from offset below (array-total-size array)
+          do (setf (row-major-aref array index) nil)))
   array)
 
 
 ;/ Conditions
 
-(defun warn ((format-string <string>) &rest format-args) (declare (dylan-results))
-  (dynamic-extent format-args)
-  (apply duim-debug-message
-        (concatenate "Warning: " format-string) format-args))
+(defun duim-warn (format-string &rest format-args)
+  (declare (dynamic-extent format-args))
+  (apply #'duim-debug-message
+         (concatenate 'string "Warning: " format-string) format-args))

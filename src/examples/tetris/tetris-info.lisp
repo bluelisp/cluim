@@ -5,12 +5,13 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(defconstant $application-name "Tetris" (declare (dylan-type $application-name <byte-string>)))
-(defconstant $application-major-version "1" (declare (dylan-type $application-major-version <byte-string>)))
-(defconstant $application-minor-version "0" (declare (dylan-type $application-minor-version <byte-string>)))
 
-(defmethod application-full-name () (declare (dylan-results (full-name <byte-string>)))
-  (concatenate $application-name " Version "
-              $application-major-version "."
-              $application-minor-version))
+(in-package #:cluim.tetris)
 
+(defparameter *application-name* "Tetris")
+(defparameter *application-major-version* "1")
+(defparameter *application-minor-version* "0")
+
+(defun application-full-name ()
+  (format nil "~A Version ~A.~A" *application-name*
+          *application-major-version* *application-minor-version*))

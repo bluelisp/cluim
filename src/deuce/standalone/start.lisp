@@ -5,37 +5,17 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim.standalone-deuce)
+
 ;/ Initialization for Standalone Deuce
 
-(defparameter *editor* nil (declare (dylan-type *editor* (false-or <editor>))))
-
-(defconstant $initially-disabled-commands (vector save-file find-next-string
-             deuce/undo-command deuce/redo-command
-             compile-file load-file
-             evaluate-region evaluate-buffer macroexpand-region
-             describe-object browse-object browse-class
-             show-arglist show-documentation))
-
-(defun start-deuce (&key reset?)
-  (when (values ~* (or editor* reset?))
-    (setf *editor* (make <deuce-editor>)))
-  (let ((frame (make <deuce-frame>
-                   :width 625 :height 650
-                   :title "Deuce"
-                   :editor *editor*
-                   :disabled-commands $initially-disabled-commands))))
-  (setf (frame-window frame) (%window frame))
-  (setf ;---*** Globally set these because CAPI back-end never calls 'frame-top-level'
-  *editor-frame* frame)
-  (let ((buffer (make-initial-buffer))))
-  (setf *buffer* buffer)
-  (dynamic-bind (equal *editor-frame* frame)
-                (equal *buffer* buffer)
-    (select-buffer (frame-window frame) buffer)
-    (start-frame frame)))
-
-(defun ensure-deuce-started () (declare (dylan-results))
-  (when (values ~* (or editor* (empty? (editor-frames *editor*))))
-    (start-deuce)))
-
-(ensure-deuce-started)
+(defun start-deuce (&key pathname (port *port*) (command-set :standard) mail-transport mail-signature
+                         (scroll-bars t) save-backups tool-bar (width 720) (height 440))
+  "Start a Deuce session, optionally visiting PATHNAME."
+  (let ((frame (make-deuce-frame :pathname pathname :command-set command-set
+                                 :mail-transport mail-transport :mail-signature mail-signature
+                                 :scroll-bars scroll-bars :save-backups save-backups :tool-bar tool-bar
+                                 :width width :height height)))
+    (if port (start-frame frame :port port) (start-frame frame))
+    frame))

@@ -5,412 +5,328 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-;/ Language-specific major modes, e.g., Dylan or C++
 
-(defconstant <breakpoint-state> (one-of nil :|none|
-             :|enabled-break| :|disabled-break| :|test-break| :|step|
-             :|enabled-trace| :|disabled-trace| :|profile| :|current|
-             :|warning| :|serious-warning|))
+(in-package #:cluim.deuce)
 
-; Language-specific operations follow...
-(define-protocol <<language-major-mode>> <<major-mode>>
-  function (do-sectionize-buffer
-    mode :: <major-mode> buffer :: <buffer>) (=> sectionized? :: <boolean>)
-  function (do-sectionize-container
-    mode :: <major-mode> container :: <source-container>) (=> sectionized? :: <boolean>)
-  function (do-resectionize-section
-    mode :: <major-mode> section :: <section>) (=> resectionized? :: <boolean>)
-  function (do-note-line-changed
-    mode :: <major-mode> line :: <line>) (=> line :: <line>)
-  ; Returns an interval containing the entire definition around the BP,
-  ; which is often simply the node containing the current section
-  function (do-definition-interval
-    mode :: <major-mode> bp :: <bp>) (=> interval :: (false-or <interval>))
-  ; Returns an interval containing a "relevant" definition name near the BP
-  function (do-relevant-function-interval
-    mode :: <major-mode> bp :: <bp>) (=> interval :: (false-or <interval>))
-  ; Motion
-  function (do-move-over-expressions
-    mode :: <major-mode> bp :: <bp> n :: <integer> &key fixup? interval)
- (=> bp :: (false-or <bp>))
-  function (do-move-up-or-down-expressions
-    mode :: <major-mode> bp :: <bp> n :: <integer> &key fixup? interval)
- (=> bp :: (false-or <bp>))
-  function (do-insert-comment
-    mode :: <major-mode> line :: <line> &key column)
- (=> bp :: (false-or <bp>))
-  ; Indentation
-  ; 'nchars' is the change in the number of characters of indentation
-  ; 'dx' is the change of the indentation width, measured in characters
-  function (do-indent-line
-    mode :: <major-mode> line :: <line>)
- (=> bp :: (false-or <bp>) nchars :: <integer> dx :: <integer>)
-  function (do-indent-region
-    mode :: <major-mode> region :: <interval>) (=>)
-  function (do-comment-region
-    mode :: <major-mode> region :: <interval> &key comment?) (=>)
-  ; Environment query
-  ; The interval argument contains the "object" to query about
-  function (do-edit-definition
-    mode :: <major-mode> interval :: <interval> window :: <window> &key name)
- (=> success? :: <boolean>)
-  function (do-complete-name
-    mode :: <major-mode> interval :: <interval> window :: <window>
-     &key menu?)
- (=> completion :: (type-union <string> <boolean>) ambiguous? :: <boolean>)
-  function (do-complete-dynamically
-    mode :: <major-mode> interval :: <interval> window :: <window>
-     &key menu? completion-state)
- (=> completion :: (type-union <string> <boolean>) ambiguous? :: <boolean>)
-  function (do-describe-object
-    mode :: <major-mode> interval :: <interval> window :: <window> &key name)
- (=> success? :: <boolean>)
-  function (do-browse-object
-    mode :: <major-mode> interval :: <interval> window :: <window> &key name)
- (=> success? :: <boolean>)
-  function (do-browse-class
-    mode :: <major-mode> interval :: <interval> window :: <window> &key name)
- (=> success? :: <boolean>)
-  function (do-browse-function
-    mode :: <major-mode> interval :: <interval> window :: <window> &key name)
- (=> success? :: <boolean>)
-  function (do-show-arglist
-    mode :: <major-mode> interval :: <interval> window :: <window> &key name)
- (=> success? :: <boolean>)
-  function (do-show-documentation
-    mode :: <major-mode> interval :: <interval> window :: <window> &key name)
- (=> success? :: <boolean>)
-  function (definition-browser-parameters
-    mode :: <major-mode> interval :: <interval> what)
- (=> definition name-key :: <function> generator :: <function>
-     major-mode :: <major-mode> node-class :: (subclass <definition-node>))
-  ; Compilation
-  function (compilation-supported?
-    mode :: <major-mode>) (=> compilation-supported? :: <boolean>)
-  function (do-compile-to-core
-    mode :: <major-mode> interval :: <interval>) (=>)
-  function (do-compile-file
-    mode :: <major-mode> pathname :: <pathname>) (=>)
-  function (do-load-file
-    mode :: <major-mode> pathname :: <pathname>) (=>)
-  function (do-build-project
-    mode :: <major-mode> buffer :: <buffer> scope) (=>)
-  function (do-macroexpand
-    mode :: <major-mode> interval :: <interval> stream :: <stream>) (=>)
-  ; Breakpoints -- 'state' is #f, #"none", #"enabled-break", #"disabled-break", etc
-  function (line-breakpoint?
-    mode :: <major-mode> line :: <line>) (=> state :: <breakpoint-state>)
-  function (line-breakpoint?-setter
-    state :: <breakpoint-state> mode :: <major-mode> line :: <line>)
- (=> state :: <breakpoint-state>)
-  function (line-breakpoint-icon
-    mode :: <major-mode> line :: <line> window :: <window>)
- (=> image :: (false-or <object>)))
+(defclass language-mode (major-mode) ())
 
-(defclass <language-mode> (<major-mode>) () (declare (dylan-modifiers open abstract)))
+(defgeneric do-indent-line (mode line)
+  (:documentation "Return the indentation, in spaces, for LINE or NIL to leave it alone."))
 
+(defmethod do-indent-line ((mode major-mode) (line text-line)) nil)
+
+(defun indentation-end (line)
+  (let ((text (line-string line)))
+    (or (position-if-not (lambda (c) (find c '(#\Space #\Tab))) text)
+        (length text))))
+
+(defun previous-source-line (line)
+  (loop for previous = (line-previous line) then (line-previous previous)
+        while previous
+        when (< (indentation-end previous) (line-length previous))
+          return previous))
+
+(defun indentation-width (line)
+  (loop with width = 0 for i below (indentation-end line)
+        do (setf width (if (char= (char (line-string line) i) #\Tab)
+                           (* 4 (1+ (floor width 4)))
+                           (1+ width)))
+        finally (return width)))
+
+(defun indent-line! (point)
+  (let* ((line (bp-line point))
+         (indent (do-indent-line (buffer-major-mode (bp-buffer point)) line)))
+    (when indent
+      (replace-interval! (make-interval (line-start line) (make-bp line (indentation-end line)))
+                         (make-string indent :initial-element #\Space)))))
+
+(defun selected-lines (interval)
+  (multiple-value-bind (start end) (bounds interval)
+    (let* ((first (bp-line start))
+           (last (if (and (not (bp= start end)) (zerop (bp-index end)))
+                     (line-previous (bp-line end)) (bp-line end))))
+      (make-interval (line-start first) (line-end last)))))
+
+(defun replace-line-indentation (interval function)
+  (let* ((lines (selected-lines interval))
+         (text (with-output-to-string (stream)
+                 (do-lines (lambda (line start end last)
+                             (declare (ignore start end))
+                             (let ((indent (funcall function line)))
+                               (when indent (write-string (make-string indent :initial-element #\Space) stream))
+                               (write-string (line-string line) stream :start (if indent (indentation-end line) 0))
+                               (unless last (terpri stream))))
+                           lines))))
+    (replace-interval! lines text)))
+
+(defgeneric do-indent-region (mode interval))
+(defmethod do-indent-region ((mode major-mode) interval)
+  (replace-line-indentation interval (lambda (line) (do-indent-line mode line))))
+
+(defun indent-region! (interval)
+  (do-indent-region (buffer-major-mode (interval-buffer interval)) interval))
+
+(defun indent-rigidly! (interval count)
+  "Change the indentation of the selected lines by COUNT columns."
+  (check-type count integer)
+  (unless (zerop count)
+    (replace-line-indentation interval (lambda (line) (max 0 (+ (indentation-width line) count))))))
 
 ;/ Purely syntactic language-mode operations
 
-; The default method doesn't need to do anything, because the act of
-; creating a buffer already ensures a single node with a section in it
-(defmethod do-sectionize-buffer
-    ((mode <major-mode>) (buffer <buffer>)) (declare (dylan-results (sectionized? <boolean>)))
+(defstruct syntax-token start end kind key mate parent)
+
+(defgeneric scan-source (mode text))
+
+(defun source-space-p (character)
+  (find character '(#\Space #\Tab #\Newline #\Return #\Page)))
+
+(defun source-prefix-p (prefix text start)
+  (let ((end (+ start (length prefix))))
+    (and (<= end (length text)) (string= prefix text :start2 start :end2 end))))
+
+(defun scan-quoted-text (text start &key escape)
+  (let ((quote (char text start)))
+    (loop for index from (1+ start) below (length text)
+          for char = (char text index)
+          when (char= char quote) return (1+ index)
+          when (and escape (char= char escape)) do (incf index)
+          finally (return (length text)))))
+
+(defmethod scan-source ((mode major-mode) text)
+  (scan-list-syntax mode text))
+
+(defun scan-list-syntax (mode text)
+  (let ((table (list-syntax-table mode)))
+    (labels ((syntax (character) (character-syntax character table))
+             (atom-end (start)
+               (loop for index from start below (length text)
+                     for code = (syntax (char text index))
+                     when (= code +list-escape+) do (incf index)
+                     else unless (member code (list +list-alphabetic+ +list-single-quote+))
+                            return index
+                     finally (return (length text)))))
+      (loop with start = 0 while (< start (length text))
+            for character = (char text start)
+            for code = (syntax character)
+            for kind = :atom
+            for key = nil
+            for end = (cond ((= code +list-double-quote+)
+                             (setf kind :string)
+                             (scan-quoted-text text start :escape #\\))
+                            ((= code +list-open+)
+                             (setf kind :open key character)
+                             (1+ start))
+                            ((= code +list-close+)
+                             (setf kind :close key (cdr (assoc character '((#\) . #\() (#\] . #\[)
+                                                                          (#\} . #\{) (#\> . #\<)))))
+                             (1+ start))
+                            (t (max (1+ start) (atom-end start))))
+            unless (source-space-p character)
+              collect (make-syntax-token :kind kind :key key :start start :end end)
+            do (setf start end)))))
+
+(defgeneric source-section-boundaries (mode text)
+  (:documentation "Return sorted character offsets for the source sections after the first."))
+
+(defmethod source-section-boundaries ((mode major-mode) text)
+  (declare (ignore text))
   nil)
 
-; Default method does nothing
-(defmethod do-sectionize-container
-    ((mode <major-mode>) (container <source-container>)) (declare (dylan-results (sectionized? <boolean>)))
-  nil)
+(defgeneric make-source-section (mode text))
+(defmethod make-source-section ((mode major-mode) text)
+  (make-section :text text))
 
-; Default method does nothing
-(defmethod do-resectionize-section
-    ((mode <major-mode>) (section <section>)) (declare (dylan-results (resectionized? <boolean>)))
-  nil)
+(defun link-syntax-tokens (tokens)
+  (let ((stack nil))
+    (dolist (token tokens tokens)
+      (setf (syntax-token-parent token) (first stack))
+      (case (syntax-token-kind token)
+        (:open (push token stack))
+        (:close
+         (when (and stack (equal (syntax-token-key token) (syntax-token-key (first stack))))
+           (let ((open (pop stack)))
+             (setf (syntax-token-mate open) token (syntax-token-mate token) open
+                   (syntax-token-parent token) (first stack)))))))))
 
-; Default method does nothing
-(defmethod do-note-line-changed
-    ((mode <major-mode>) (line <basic-line>)) (declare (dylan-results (line <basic-line>)))
-  line)
+;; Cache by revision, since motion, indentation and browsing use the same
+;; tokenization. An edit through any shared view advances the buffer's tick.
+(defstruct source-parse mode tick tokens)
+(defgeneric parse-source (buffer))
+(defmethod parse-source ((buffer buffer))
+  (let ((mode (buffer-major-mode buffer)) (tick (buffer-modification-tick buffer))
+        (parse (slot-value buffer 'parse)))
+    (unless (and parse (eq mode (source-parse-mode parse)) (= tick (source-parse-tick parse)))
+      (setf parse (make-source-parse :mode mode :tick tick
+                                    :tokens (link-syntax-tokens (scan-source mode (buffer-text buffer))))
+            (slot-value buffer 'parse) parse))
+    (source-parse-tokens parse)))
 
+(defun move-over-source-tokens (point count tokens interval fixup require-balanced)
+  (check-type count integer)
+  (unless (bp-within-interval-p point interval)
+    (error "Point is outside the motion interval."))
+  (let* ((buffer (bp-buffer point))
+         (index (bp->char-index point))
+         (backward (minusp count))
+         (limit (bp->char-index (if backward (interval-start-bp interval) (interval-end-bp interval)))))
+    (dotimes (step (abs count))
+      (let ((token (if backward
+                       (find-if (lambda (token) (< (syntax-token-start token) index))
+                                tokens :from-end t)
+                       (find-if (lambda (token) (> (syntax-token-end token) index)) tokens))))
+        (let* ((paired (and token
+                             (if backward
+                                 (and (eq :close (syntax-token-kind token)) (>= index (syntax-token-end token)))
+                                 (and (eq :open (syntax-token-kind token)) (<= index (syntax-token-start token))))))
+               (mate (when paired (syntax-token-mate token)))
+               (target (and token (or mate (unless (and paired require-balanced) token))))
+               (next (when target (if backward (syntax-token-start target) (syntax-token-end target)))))
+          (unless (and next (if backward (>= next limit) (<= next limit)))
+            (unless fixup (return-from move-over-source-tokens nil))
+            (setf index limit)
+            (return))
+          (setf index next))))
+    (let ((destination (char-index->bp buffer index)))
+      (unless (bp= point destination)
+        (move-bp! point (bp-line destination) (bp-index destination)))
+      point)))
 
-(defmethod do-definition-interval
-    ((mode <major-mode>) (bp <basic-bp>))
- (declare (dylan-results (interval (false-or <basic-interval>))))
-  ;--- This presumes that the sectionization is up to date...
-  (let ((node (bp-node bp))))
-  (and node (make-interval (interval-start-bp node) (interval-end-bp node) :in-order? t)))
+(defun move-over-expressions (point count &key (fixup t) (interval (bp-buffer point)))
+  "Move POINT over COUNT source expressions. Negative counts move backward."
+  (move-over-source-tokens point count (parse-source (bp-buffer point)) interval fixup nil))
 
-(defmethod do-relevant-function-interval
-    ((mode <major-mode>) (bp <basic-bp>))
- (declare (dylan-results (interval (false-or <basic-interval>))))
-  (let ((node (or (bp-node bp) (bp-buffer bp)))))
-  ; Use the atom right under the point
-  (let ((sbp (cond ((eq (atom-syntax (bp-character-before bp)) $atom-delimiter)
-              (forward-over bp (vector #\Space #\Tab #\Page) :interval node))
-            (t
-              (move-over-atoms bp -1 :interval node))))))
-  (let ((ebp (move-over-atoms sbp 1 :interval node))))
-  (make-interval sbp ebp :in-order? t))
+(defun buffer-list-tokens (buffer)
+  (link-syntax-tokens (scan-list-syntax (buffer-major-mode buffer) (buffer-text buffer))))
 
+(defun move-over-lists (point count &key (fixup t) (interval (bp-buffer point)))
+  "Move POINT over COUNT atoms or balanced lists according to the buffer's list syntax."
+  (move-over-source-tokens point count (buffer-list-tokens (bp-buffer point)) interval fixup t))
 
-(defmethod do-move-over-expressions
-    ((mode <major-mode>) (bp <basic-bp>) (n <integer>)
-     &key (fixup? t) (interval (bp-buffer bp)))
- (declare (dylan-results (bp (false-or <basic-bp>))))
-  (move-over-lists bp n :fixup? fixup? :interval interval))
+(defun move-between-openers (point count tokens interval fixup)
+  (check-type count integer)
+  (unless (bp-within-interval-p point interval)
+    (error "Point is outside the motion interval."))
+  (let* ((buffer (bp-buffer point))
+         (index (bp->char-index point))
+         (backward (minusp count))
+         (limit (bp->char-index (if backward (interval-start-bp interval) (interval-end-bp interval)))))
+    (dotimes (step (abs count))
+      (let ((open
+              (if backward
+                  (find-if (lambda (token)
+                             (let ((mate (syntax-token-mate token)))
+                               (and (eq (syntax-token-kind token) :open)
+                                    (< (syntax-token-start token) index)
+                                    (or (not mate) (<= index (syntax-token-start mate))))))
+                           tokens :from-end t)
+                  (find-if (lambda (token)
+                             (and (eq (syntax-token-kind token) :open)
+                                  (<= index (syntax-token-start token))))
+                           tokens))))
+        (let ((next (when open (if backward (syntax-token-start open) (syntax-token-end open)))))
+          (unless (and next (if backward (>= next limit) (<= next limit)))
+            (unless fixup (return-from move-between-openers nil))
+            (setf index limit)
+            (return))
+          (setf index next))))
+    (let ((destination (char-index->bp buffer index)))
+      (unless (bp= point destination)
+        (move-bp! point (bp-line destination) (bp-index destination)))
+      point)))
 
-(defmethod do-move-up-or-down-expressions
-    ((mode <major-mode>) (bp <basic-bp>) (n <integer>)
-     &key (fixup? t) (interval (bp-buffer bp)))
- (declare (dylan-results (bp (false-or <basic-bp>))))
-  (move-up-or-down-lists bp n :fixup? fixup? :interval interval))
+(defun move-up-or-down-expressions (point count &key (fixup t) (interval (or (bp-node point) (bp-buffer point))))
+  "Move POINT out to enclosing openers, or in past the next opener for positive COUNT."
+  (move-between-openers point count (parse-source (bp-buffer point)) interval fixup))
 
+(defun move-up-or-down-lists (point count &key (fixup t) (interval (or (bp-node point) (bp-buffer point))))
+  "Move POINT into or out of a list according to the buffer's list syntax."
+  (move-between-openers point count (buffer-list-tokens (bp-buffer point)) interval fixup))
 
-; This should be run inside a 'with-change-recording' of a paste change record
-(defmethod do-insert-comment
-    ((mode <major-mode>) (line <basic-line>) &key column)
- (declare (dylan-results (bp (false-or <basic-bp>))))
-  (ignore column)
-  nil)
+(defmethod mode-command-binding ((mode language-mode) command-set gesture prefix)
+  (or (call-next-method)
+      (and (null prefix)
+           (or (cdr (assoc gesture '(((:alt :right) . :forward-expression)
+                                     ((:alt :left) . :backward-expression)
+                                     ((:alt :up) . :up-expression)
+                                     ((:alt :down) . :down-expression)
+                                     ((:alt :prior) . :start-definition)
+                                     ((:alt :next) . :end-definition)
+                                     ((:alt :|)|) . :close-construct))
+                           :test #'equal))
+               (case (command-set-name command-set)
+                 (:emacs
+                  (cdr (assoc gesture '(((:control :alt :q) . :indent-expression)
+                                        ((:control :alt :|\\|) . :indent-region)
+                                        ((:control :alt :i) . :complete-name)
+                                        ((:control :tab) . :insert-tab))
+                              :test #'equal)))
+                 ((:standard :windows)
+                  (when (equal gesture '(:tab)) :indent-region)))))
+      (case (command-set-binding command-set gesture prefix)
+        (:forward-list :forward-expression)
+        (:backward-list :backward-expression)
+        (:up-list :up-expression)
+        (:down-list :down-expression)
+        (:delete-list :delete-expression)
+        (:rubout-list :rubout-expression)
+        (:transpose-lists :transpose-expressions))))
 
+(defun syntax-indentation (line &key branch-p)
+  (let* ((index (bp->char-index (line-start line)))
+         (content (+ index (indentation-end line)))
+         (tokens (parse-source (owner line)))
+         (previous (find-if (lambda (token) (< (syntax-token-start token) index))
+                            tokens :from-end t))
+         (current (find content tokens :key #'syntax-token-start))
+         (parent (and previous
+                      (if (eq (syntax-token-kind previous) :open) previous
+                          (syntax-token-parent previous)))))
+    (when (and previous (> (syntax-token-end previous) index))
+      ;; Inside a multi-line string, comment or tag.
+      (return-from syntax-indentation nil))
+    (when (and current (eq (syntax-token-kind current) :close))
+      (setf parent (syntax-token-parent current)))
+    (when (and branch-p current (funcall branch-p current) parent)
+      (setf parent (syntax-token-parent parent)))
+    (* 2 (loop for open = parent then (syntax-token-parent open) while open count open))))
 
-(defmethod do-indent-line
-    ((mode <major-mode>) (line <basic-line>))
- (declare (dylan-results (bp (false-or <basic-bp>)) (nchars <integer>) (dx <integer>)))
-  (values nil 0 0))
+(defgeneric do-comment-region (mode interval comment-p))
 
-(defmethod do-indent-region
-    ((mode <major-mode>) (region <basic-interval>)) (declare (dylan-results))
-  (local (local-method indent ((line <basic-line>) si ei last?)
-          (ignore si ei last?)
-          (do-indent-line mode line)))
-  (do-lines indent region))
+(defgeneric do-insert-comment (mode line &key column))
 
-; This should be run inside a 'with-change-recording' of a replace change record
-(defmethod do-comment-region
-    ((mode <major-mode>) (region <basic-interval>) &key comment?) (declare (dylan-results))
-  (ignore comment?)
-  nil)
+(defmethod do-insert-comment ((mode major-mode) line &key column)
+  (declare (ignore line column))
+  (error "Comments are unavailable in ~A mode." (mode-name mode)))
 
+(defun insert-line-comment (line column opener &optional (closer ""))
+  (let* ((end (line-end line))
+         (padding (if column
+                      (let ((width (loop with width = 0 for character across (line-string line)
+                                         do (setf width (if (char= character #\Tab) (* 4 (1+ (floor width 4))) (1+ width)))
+                                         finally (return width))))
+                        (max 1 (- column width)))
+                      0))
+         (point (insert! end (concatenate 'string (make-string padding :initial-element #\Space) opener closer))))
+    (move-over-characters point (- (length closer)))))
 
-;/ Stubs for operations that require querying an environment
+(defmethod do-comment-region ((mode major-mode) interval comment-p)
+  (declare (ignore interval comment-p))
+  (error "Comments are unavailable in ~A mode." (mode-name mode)))
 
-(defmethod do-edit-definition
-    ((mode <major-mode>) (interval <basic-interval>) (window <basic-window>)
-     &key name)
- (declare (dylan-results (success? <boolean>)))
-  (ignore name)
-  nil)
+(defun comment-region! (interval &key (comment t))
+  (do-comment-region (buffer-major-mode (interval-buffer interval)) interval comment))
 
+(defgeneric insert-closing-construct! (mode point))
 
-(defmethod do-complete-name
-    ((mode <major-mode>) (interval <basic-interval>) (window <basic-window>)
-     &key (menu? nil))
- (declare (dylan-results (completion (type-union <string> <boolean>)) (ambiguous? <boolean>)))
-  (values nil nil))
+(defmethod insert-closing-construct! ((mode major-mode) point)
+  (declare (ignore point))
+  (error "There is no closing construct in ~A mode." (mode-name mode)))
 
-(defmethod do-complete-dynamically
-    ((mode <major-mode>) (interval <basic-interval>) (window <basic-window>)
-     &key (menu? nil) :completion-state (state nil))
- (declare (dylan-results (completion (type-union <string> <boolean>)) (ambiguous? <boolean>)))
-  (multiple-value-bind (word word-bp search-bp reverse? completion) (cond ((aref state 0)
-        (values (aref state 0) (aref state 1) (aref state 2) (aref state 3) (aref state 4)))
-      (t
-        (multiple-value-bind (bp1 bp2) (atom-under-bp (point)))
-        (let ((word (and (eq (atom-syntax (bp-character bp1)) $atom-alphabetic)
-                    (as <byte-string> (make-interval bp1 bp2 :in-order? t))))))
-        (values word bp1 bp1 t word))))
-  (setf (aref state 0) nil)                ; assume failure
-  (when word
-    (let ((bp search-bp)))
-    (block break
-      (local (local-method maybe-break ()
-              (when bp
-                (let ((is-atom? (not (eq (atom-syntax (bp-character-before bp)) $atom-alphabetic)))))
-                (multiple-value-bind (bp1 bp2) (atom-under-bp bp))
-                (setf bp (cond (reverse? bp1) (t bp2)))
-                (when is-atom?
-                  (let ((string (as <byte-string> (make-interval bp1 bp2 :in-order? t)))))
-                  (when (and (not (string-equal? string completion)) (not (string-equal? string word)))
-                    (setf completion string)
-                    (break))))))
-      ; 'reverse?' could be either #t or #f here
-      (loop while bp do
-        (setf bp (search bp word :reverse? reverse?))
-        (maybe-break))
-      ; Switch to searching forward when reverse search fails
-      (when (and (not bp) reverse?)
-        (setf bp (move-over-atoms word-bp 1))
-        (setf reverse? nil)
-        (loop while bp do
-          (setf bp (search bp word :reverse? reverse?))
-          (maybe-break))))
-    (when (and bp completion)
-      (setf (aref state 0) word)
-      (setf (aref state 1) word-bp)
-      (setf (aref state 2) bp)
-      (setf (aref state 3) reverse?)
-      (setf (aref state 4) completion)
-      (values completion nil))))
-
-(defun reset-dynamic-completion-state
-    ((frame <editor-state-mixin>)) (declare (dylan-results (state <simple-object-vector>)))
-  (let ((state (or (frame-dynamic-completion-state frame)
-      (setf (frame-dynamic-completion-state frame) (vector nil nil nil nil nil))))) (declare (dylan-type state <simple-object-vector>)))
-  (unless (eq (frame-last-command-type frame) :|dynamic-complete|)
-    (setf (aref state 0) nil))
-  state)
-
-
-(defmethod do-describe-object
-    ((mode <major-mode>) (interval <basic-interval>) (window <basic-window>)
-     &key name)
- (declare (dylan-results (success? <boolean>)))
-  (ignore name)
-  nil)
-
-(defmethod do-browse-object
-    ((mode <major-mode>) (interval <basic-interval>) (window <basic-window>)
-     &key name)
- (declare (dylan-results (success? <boolean>)))
-  (ignore name)
-  nil)
-
-(defmethod do-browse-class
-    ((mode <major-mode>) (interval <basic-interval>) (window <basic-window>)
-     &key name)
- (declare (dylan-results (success? <boolean>)))
-  (ignore name)
-  nil)
-
-(defmethod do-browse-function
-    ((mode <major-mode>) (interval <basic-interval>) (window <basic-window>)
-     &key name)
- (declare (dylan-results (success? <boolean>)))
-  (ignore name)
-  nil)
-
-
-(defmethod do-show-arglist
-    ((mode <major-mode>) (interval <basic-interval>) (window <basic-window>)
-     &key name)
- (declare (dylan-results (success? <boolean>)))
-  (ignore name)
-  nil)
-
-(defmethod do-show-documentation
-    ((mode <major-mode>) (interval <basic-interval>) (window <basic-window>)
-     &key name)
- (declare (dylan-results (success? <boolean>)))
-  (ignore name)
-  nil)
-
-
-(defmethod definition-browser-parameters
-    ((mode <major-mode>) (interval <basic-interval>) what)
- (declare (dylan-results definition (name-key <function>) (generator <function>)
-     (major-mode <major-mode>) (node-class (subclass <definition-node>))))
-  (values nil (always "") (always (vector)) mode <definition-node>))
-
-
-(defmethod compilation-supported?
-    ((mode <major-mode>)) (declare (dylan-results (compilation-supported? <boolean>)))
-  nil)
-
-(defmethod do-compile-to-core
-    ((mode <major-mode>) (interval <basic-interval>)) (declare (dylan-results))
-  nil)
-
-(defmethod do-compile-file
-    ((mode <major-mode>) (pathname <pathname>)) (declare (dylan-results))
-  nil)
-
-(defmethod do-load-file
-    ((mode <major-mode>) (pathname <pathname>)) (declare (dylan-results))
-  nil)
-
-(defmethod do-build-project
-    ((mode <major-mode>) (buffer <basic-buffer>) (scope <symbol>)) (declare (dylan-results))
-  nil)
-
-(defmethod do-macroexpand
-    ((mode <major-mode>) (interval <basic-interval>) (stream <stream>)) (declare (dylan-results))
-  nil)
-
-
-;/ Breakpoints
-
-(defmethod line-breakpoint?
-    ((mode <major-mode>) (line <basic-line>))
- (declare (dylan-results (state <breakpoint-state>)))
-  nil)
-
-(defmethod line-breakpoint?-setter
-    ((state <breakpoint-state>) (mode <major-mode>) (line <basic-line>))
- (declare (dylan-results (state <breakpoint-state>)))
-  state)
-
-(defmethod line-breakpoint-icon
-    ((mode <major-mode>) (line <basic-line>) (window <basic-window>))
- (declare (dylan-results (image (false-or <object>))))
-  (ignore window)
-  (let ((state (line-breakpoint? mode line))))
-  (and state (dylan-select state
-            :|none| => $potential-breakpoint
-            :|enabled-break| => $enabled-breakpoint
-            :|disabled-break| => $disabled-breakpoint
-            :|step| => $step-breakpoint
-            :|test-break| => $test-breakpoint
-            :|enabled-trace| => $enabled-tracepoint
-            :|disabled-trace| => $disabled-tracepoint
-            :|profile| => $profile-point
-            :|current| => $current-location
-            :|warning| => $warning
-            :|serious-warning| => $serious-warning)))
-
-
-;/ Line display with breakpoint icons
-
-;--- Need a more modular way to do this
-(defconstant $breakpoint-image-width 20 (declare (dylan-type $breakpoint-image-width <integer>)))
-(defconstant $breakpoint-image-height 16 (declare (dylan-type $breakpoint-image-height <integer>)))
-(defconstant $breakpoint-image-offset 2 (declare (dylan-type $breakpoint-image-offset <integer>)))
-
-(defmethod display-line
-    ((line <text-line>) (mode <language-mode>) (window <basic-window>)
-     (x <integer>) (y <integer>)
-     &key :start (_start 0) :end (_end (line-length line)) (align-y :|top|)) (declare (dylan-results))
-  (let ((image (line-breakpoint-icon mode line window))))
-  (when (and image (equal _start 0))        ; no icon on continuation lines
-    (let ((image-y (cond ((eq align-y :|top|) y) (t (+ (- y $breakpoint-image-height) 2))))))
-    (draw-image window (standard-images window image) x (+ image-y $breakpoint-image-offset)))
-  (next-method line mode window (+ x $breakpoint-image-width) y
-              :start _start :end _end :align-y align-y))
-
-(defmethod line-size
-    ((line <text-line>) (mode <language-mode>) (window <basic-window>)
-     &key :start _start :end _end)
- (declare (dylan-results (width <integer>) (height <integer>) (baseline <integer>)))
-  (ignore _start _end)
-  (multiple-value-bind (width height baseline) (next-method))
-  (funcall ; The width of a breakpoint line has to include the icons on the left...
-  values (+ width $breakpoint-image-width) height baseline))
-
-(defmethod position->index
-    ((line <text-line>) (mode <language-mode>) (window <basic-window>)
-     (x <integer>))
- (declare (dylan-results (index <integer>)))
-  (let ((x (- x $breakpoint-image-width))))
-  (cond ((< x 0) 0) (t (next-method line mode window x))))
-
-(defmethod index->position
-    ((line <text-line>) (mode <language-mode>) (window <basic-window>)
-     (index <integer>))
- (declare (dylan-results (x <integer>)))
-  (next-method line mode window index))
-
-(defmethod line-margin
-    ((line <text-line>) (mode <language-mode>) (window <basic-window>))
- (declare (dylan-results (margin <integer>)))
-  $breakpoint-image-width)
+(defun unmatched-source-opener (point)
+  (let ((index (bp->char-index point)))
+    (find-if (lambda (token)
+               (and (eq (syntax-token-kind token) :open)
+                    (<= (syntax-token-end token) index)
+                    (not (syntax-token-mate token))))
+             (parse-source (bp-buffer point)) :from-end t)))

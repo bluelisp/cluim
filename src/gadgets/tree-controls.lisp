@@ -5,396 +5,329 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+(in-package #:cluim)
+
+(export '(tree-control make-tree-control tree-node node-object node-label node-icon
+          node-parents node-children node-state node-generation make-node find-node
+          add-node remove-node expand-node contract-node ensure-node-visible
+          tree-control-roots tree-control-root-nodes tree-control-children-generator
+          tree-control-children-predicate tree-control-initial-depth
+          tree-control-show-edges-p tree-control-show-root-edges-p tree-control-show-buttons-p
+          tree-control-expanded-objects tree-control-expanded-objects-setter
+          tree-control-expanded-object-count tree-node-state-changed-callback))
+
 ;/ Tree controls
 
 ; The nodes in a tree control are layed out in a column (with indentation)
 ; Note that nodes are not modelled as sheets!
-(defclass <tree-control>
-    (<bordered-gadget-mixin>
-     <scrolling-gadget-mixin>
-     <action-gadget-mixin>
-     <key-press-gadget-mixin>
-     <popup-menu-gadget-mixin>
-     <basic-choice-gadget>) ((dylan-slot
-  sealed constant slot gadget-lines :: false-or (<integer>) = nil ,
-    :init-keyword :lines) (dylan-slot
-  sealed slot tree-control-roots :: <stretchy-object-vector> = make (<stretchy-vector>) ,
-    :setter %roots-setter) (dylan-slot
-  sealed slot tree-control-root-nodes :: <stretchy-object-vector> = make (<stretchy-vector>)) (dylan-slot
-  ; How deep should the tree be initially?
-  sealed slot tree-control-initial-depth :: <integer> = 0 ,
-    :init-keyword :depth) (dylan-slot
-  ; Takes an object, produces child objects
-  sealed slot tree-control-children-generator :: <function> ,
-    :required-init-keyword :children-generator) (dylan-slot
-  ; Takes an object, returns #t iff there are any child objects
-  sealed slot tree-control-children-predicate :: <function> = default-children-predicate ,
-    :init-keyword :children-predicate) (dylan-slot
-  ; Takes an object, produces two icons -- a normal and a selected icon
-  sealed constant slot tree-control-icon-function :: false-or (<function>) = nil ,
-    :init-keyword :icon-function) (dylan-slot
-  ; Compressed tree control flag word
-  sealed slot tree-control-flags :: <integer> = $initial-tree-control-flags) (dylan-slot
-  ; Callback for node-state changed
-  sealed slot tree-node-state-changed-callback :: <callback-type> = nil ,
-    :init-keyword :node-state-changed-callback)) (declare (dylan-modifiers open abstract)))
+(defclass tree-control (basic-choice-gadget)
+  ((roots :initarg :roots :initform #() :reader tree-control-roots :accessor %tree-roots)
+   (root-nodes :initform #() :accessor tree-control-root-nodes)
+   ; How deep should the tree be initially?
+   (initial-depth :initarg :depth :initform 0 :accessor tree-control-initial-depth)
+   ; Takes an object, produces child objects
+   (children-generator :initarg :children-generator :accessor tree-control-children-generator)
+   ; Takes an object, returns #t iff there are any child objects
+   (children-predicate :initarg :children-predicate :initform #'default-children-predicate
+                       :accessor tree-control-children-predicate)
+   ; Takes an object, produces two icons -- a normal and a selected icon
+   (icon-function :initarg :icon-function :initform nil :reader tree-control-icon-function)
+   ; Compressed tree control flag word
+   (tree-flags :initform 0 :accessor tree-control-flags)
+   ; Callback for node-state changed
+   (node-state-changed-callback :initarg :node-state-changed-callback :initform nil
+                                :accessor tree-node-state-changed-callback)
+   (visible-nodes :initform #() :accessor tree-visible-nodes)))
 
 ; Bits 0..2 are some basic boolean flags
-(defconstant %tree_show_edges #o01 (declare (dylan-type %tree_show_edges <integer>)))
-(defconstant %tree_show_root_edges #o02 (declare (dylan-type %tree_show_root_edges <integer>)))
-(defconstant %tree_show_buttons #o04 (declare (dylan-type %tree_show_buttons <integer>)))
+(defconstant +tree-show-edges+ #o01)
+(defconstant +tree-show-root-edges+ #o02)
+(defconstant +tree-show-buttons+ #o04)
 
-(defconstant $initial-tree-control-flags (logior %tree_show_edges %tree_show_root_edges %tree_show_buttons) (declare (dylan-type $initial-tree-control-flags <integer>)))
+(defun make-tree-control (&rest initargs) (apply #'make-instance 'tree-control initargs))
 
-(defmethod initialize
-    ((tree <tree-control>)
-     &key (roots (vector)) (show-edges? t) (show-root-edges? t) (show-buttons? t))
-  (next-method)
-  (let ((bits (logior (cond (show-edges? %tree_show_edges) (t 0))
-                    (cond (show-root-edges? %tree_show_root_edges) (t 0))
-                    (cond (show-buttons? %tree_show_buttons) (t 0))))))
-  (setf (tree-control-flags tree) bits)
-  (setf (%roots tree) (as <stretchy-vector> roots))
-  (setf (%items tree) (make <stretchy-vector>)))
-
-
-(defmethod tree-control-show-edges?
-    ((tree <tree-control>)) (declare (dylan-modifiers sealed inline)) (declare (dylan-results (show-edges? <boolean>)))
-  (equal (logand (tree-control-flags tree) %tree_show_edges) %tree_show_edges))
-
-(defmethod tree-control-show-edges?-setter
-    ((show-edges? <boolean>) (tree <tree-control>)) (declare (dylan-modifiers sealed inline)) (declare (dylan-results (show-edges? <boolean>)))
+(defmethod initialize-instance :after ((tree tree-control)
+                                       &key (show-edges-p t) (show-root-edges-p t) (show-buttons-p t))
+  (check-type (tree-control-initial-depth tree) (integer 0))
+  (unless (slot-boundp tree 'children-generator)
+    (error "A tree control requires :CHILDREN-GENERATOR"))
   (setf (tree-control-flags tree)
-    (logior (logand (tree-control-flags tree) (lognot %tree_show_edges))
-              (cond (show-edges? %tree_show_edges) (t 0))))
-  show-edges?)
+        (logior (if show-edges-p +tree-show-edges+ 0)
+                (if show-root-edges-p +tree-show-root-edges+ 0)
+                (if show-buttons-p +tree-show-buttons+ 0)))
+  (rebuild-tree-roots tree (tree-control-roots tree)))
 
-(defmethod tree-control-show-root-edges?
-    ((tree <tree-control>)) (declare (dylan-modifiers sealed inline)) (declare (dylan-results (show-root-edges? <boolean>)))
-  (equal (logand (tree-control-flags tree) %tree_show_root_edges) %tree_show_root_edges))
+(defmacro define-tree-flag (name mask)
+  `(progn
+     (defun ,name (tree) (logtest ,mask (tree-control-flags tree)))
+     (defun (setf ,name) (enabled tree)
+       (setf (tree-control-flags tree)
+             (if enabled (logior ,mask (tree-control-flags tree))
+                 (logandc2 (tree-control-flags tree) ,mask)))
+       (repaint tree)
+       enabled)))
 
-(defmethod tree-control-show-root-edges?-setter
-    ((show-root-edges? <boolean>) (tree <tree-control>)) (declare (dylan-modifiers sealed inline)) (declare (dylan-results (show-root-edges? <boolean>)))
-  (setf (tree-control-flags tree)
-    (logior (logand (tree-control-flags tree) (lognot %tree_show_root_edges))
-              (cond (show-root-edges? %tree_show_root_edges) (t 0))))
-  show-root-edges?)
-
-(defmethod tree-control-show-buttons?
-    ((tree <tree-control>)) (declare (dylan-modifiers sealed inline)) (declare (dylan-results (show-buttons? <boolean>)))
-  (equal (logand (tree-control-flags tree) %tree_show_buttons) %tree_show_buttons))
-
-(defmethod tree-control-show-buttons?-setter
-    ((show-buttons? <boolean>) (tree <tree-control>)) (declare (dylan-modifiers sealed inline)) (declare (dylan-results (show-buttons? <boolean>)))
-  (setf (tree-control-flags tree)
-    (logior (logand (tree-control-flags tree) (lognot %tree_show_buttons))
-              (cond (show-buttons? %tree_show_buttons) (t 0))))
-  show-buttons?)
-
+(define-tree-flag tree-control-show-edges-p +tree-show-edges+)
+(define-tree-flag tree-control-show-root-edges-p +tree-show-root-edges+)
+(define-tree-flag tree-control-show-buttons-p +tree-show-buttons+)
 
 ; #f means that no items have ever been added to the node
-(defconstant <node-state> (one-of :|expanded| :|contracted| nil))
+(deftype node-state () '(member nil :contracted :expanded))
 
-(defclass <tree-node> (<item>) ((dylan-slot
-  sealed constant slot node-object = nil ,
-    :init-keyword :object) (dylan-slot
-  sealed slot node-parents :: <sequence> = make (<stretchy-vector>) ,
-    :init-keyword :node-parents) (dylan-slot
-  sealed slot node-children :: <sequence> = make (<stretchy-vector>) ,
-    :init-keyword :node-children ,
-    :setter %node-children-setter) (dylan-slot
-  sealed slot node-state :: <node-state> = nil) (dylan-slot
-  sealed slot node-generation :: <integer> = 0 ,
-    :init-keyword :generation)) (declare (dylan-modifiers open abstract)))
+(defclass tree-node (item)
+  ((object :initarg :object :initform nil :reader node-object)
+   (parents :initform #() :accessor node-parents)
+   (children :initform #() :reader node-children :accessor %node-children)
+   (state :initform nil :accessor node-state)
+   (generation :initform 0 :accessor node-generation)))
 
-(define-protocol <<tree-control>>
-  getter (tree-control-roots
-    tree :: <tree-control>) (=> roots :: <sequence>)
-  setter (tree-control-roots-setter
-    roots :: <sequence> tree :: <tree-control>)
- (=> roots :: <sequence>)
-  getter (tree-control-root-nodes
-    tree :: <tree-control>) (=> nodes :: (false-or <sequence>))
-  setter (tree-control-root-nodes-setter
-    nodes :: (false-or <sequence>) tree :: <tree-control>)
- (=> nodes :: (false-or <sequence>))
-  function (note-tree-control-roots-changed
-    tree :: <tree-control> &key value) (=>)
-  getter (tree-control-expanded-objects
-    tree :: <tree-control>)
- (=> objects :: <sequence> depth :: <integer>)
-  setter (tree-control-expanded-objects-setter
-    objects :: <sequence> tree :: <tree-control> &key depth)
- (=> objects :: <sequence>)
-  getter (tree-control-expanded-object-count
-    tree :: <tree-control>)
- (=> count :: <integer> depth :: <integer>)
-  function (make-node tree-control object &key &allow-other-keys) (=> node)
-  function (find-node tree-control object &key &allow-other-keys) (=> node)
-  function (add-node tree-control parent node &key after setting-roots?) (=>)
-  function (remove-node tree-control node) (=>)
-  function (expand-node tree-control node) (=>)
-  function (contract-node tree-control node) (=>)
-  function (do-make-node tree-control node-class &key &allow-other-keys) (=> node)
-  function (do-find-node tree-control object &key &allow-other-keys) (=> node)
-  function (do-add-node tree-control parent node &key after) (=>)
-  function (do-add-nodes tree-control parent nodes :: <sequence> &key after) (=>)
-  function (do-remove-node tree-control node) (=>)
-  function (do-expand-node tree-control node) (=>)
-  function (do-contract-node tree-control node) (=>)
-  ; Node state changed notification callback
-  getter (tree-node-state-changed-callback
-    tree :: <tree-control>) (=> callback :: <callback-type>)
-  setter (tree-node-state-changed-callback-setter
-    callback :: <callback-type> tree :: <tree-control>)
- (=> callback :: <callback-type>))
-
-(define-protocol <<tree-node>>
-  getter (node-object
-    node :: <tree-node>) (=> object)
-  getter (node-parents
-    node :: <tree-node>) (=> parents :: <sequence>)
-  setter (node-parents-setter
-    parents :: <sequence> node :: <tree-node>) (=> parents :: <sequence>)
-  getter (node-children
-    node :: <tree-node>) (=> children :: <sequence>)
-  setter (node-children-setter
-    children :: <sequence> node :: <tree-node>) (=> children :: <sequence>)
-  getter (node-label
-    node :: <tree-node>) (=> label :: (false-or <string>))
-  setter (node-label-setter
-    label :: (false-or <string>) node :: <tree-node>) (=> label :: (false-or <string>))
-  getter (node-icon
-    node :: <tree-node>) (=> icon :: (false-or <image>))
-  setter (node-icon-setter
-    icon :: (false-or <image>) node :: <tree-node>) (=> icon :: (false-or <image>)))
-
+; Node state changed notification callback
+;; The callback slot above is invoked by the portable canvas event handler.
 
 ; For convenience...
-(defmethod item-object
-    ((node <tree-node>)) (declare (dylan-modifiers sealed inline)) (declare (dylan-results object))
-  (node-object node))
+(defmethod item-object ((node tree-node)) (node-object node))
+(defun node-label (node) (item-label node))
+(defun (setf node-label) (label node) (setf (item-label node) label))
+(defun node-icon (node) (item-icon node))
+(defun (setf node-icon) (icon node) (setf (item-icon node) icon))
 
+(defun default-children-predicate (node) (declare (ignore node)) t)
 
-(defun default-children-predicate (node) (declare (dylan-results (true? <boolean>)))
-  (ignore node)
-  t)
+(defun refresh-visible-tree (tree)
+  ; The back end needs to fill these in...
+  (let ((nodes (make-array 0 :adjustable t :fill-pointer 0)))
+    (labels ((visit (node)
+               (vector-push-extend node nodes)
+               (when (eq (node-state node) :expanded)
+                 (map nil #'visit (node-children node)))))
+      (map nil #'visit (tree-control-root-nodes tree)))
+    (setf (tree-visible-nodes tree) nodes
+          (%collection-items tree) (map 'vector #'node-object nodes))
+    (repaint tree)))
 
-(defmethod tree-control-roots-setter
-    ((roots <sequence>) (tree <tree-control>))
- (declare (dylan-results (roots <sequence>)))
-  (let ((value (gadget-value tree))))
-  (setf (%roots tree) (as <stretchy-vector> roots))
-  (note-tree-control-roots-changed tree :value value)
+(defun rebuild-tree-roots (tree roots)
+  (setf (%tree-roots tree) (map 'vector #'identity roots)
+        (tree-control-root-nodes tree) (map 'vector (lambda (object) (make-node tree object)) roots))
+  (labels ((open-level (node depth)
+             (when (and (plusp depth) (tree-node-has-children-p tree node))
+               (open-tree-node tree node)
+               (map nil (lambda (child) (open-level child (1- depth))) (node-children node)))))
+    (map nil (lambda (node) (open-level node (tree-control-initial-depth tree)))
+         (tree-control-root-nodes tree)))
+  (refresh-visible-tree tree))
+
+(defun (setf tree-control-roots) (roots tree)
+  (with-preserved-selection (tree) (rebuild-tree-roots tree roots))
   roots)
 
-(defmethod note-tree-control-roots-changed
-     ((tree <tree-control>) &key (value $unsupplied)) (declare (dylan-results))
-  (ignore value)
-  (setf (size (funcall ; The back end needs to fill these in...
-  gadget-items tree)) 0)
-  (setf (size (tree-control-root-nodes tree)) 0))
-
-(defmethod gadget-items-setter
-    ((items <sequence>) (gadget <tree-control>))
- (declare (dylan-results (items <sequence>)))
-  (error "Use 'tree-control-roots-setter' to set the items of a tree control")
-  items)
-
+(defmethod gadget-items-setter (items (tree tree-control))
+  (declare (ignore items))
+  (error "Use (SETF TREE-CONTROL-ROOTS) to set the items of a tree control"))
 
 ;/ Gadget state
 
-(defmethod update-gadget
-    ((tree <tree-control>)) (declare (dylan-results))
-  (let ((state (gadget-state tree))))
-  (setf (tree-control-roots tree) (vector))
-  (setf (gadget-state tree) state))
+(defmethod update-gadget ((tree tree-control))
+  (setf (gadget-state tree) (gadget-state tree)))
 
-(defmethod tree-control-expanded-objects
-    ((tree <tree-control>))
- (declare (dylan-results (objects <stretchy-vector>) (depth <integer>)))
-  (let ((objects (make <stretchy-vector>))) (declare (dylan-type objects <stretchy-object-vector>)))
-  (let ((depth 0)) (declare (dylan-type depth <integer>)))
-  (local (local-method walk-nodes ((node <tree-node>)) (declare (dylan-results))
-          (when (eq (node-state node) :|expanded|)
-            (add! objects (node-object node))
-            (max! depth (node-generation node))
-            (do walk-nodes (node-children node)))))
-  (do walk-nodes (tree-control-root-nodes tree))
-  (values objects depth))
+(defun tree-control-expanded-objects (tree)
+  (let ((objects (make-array 0 :adjustable t :fill-pointer 0)) (depth 0))
+    (loop for node across (tree-visible-nodes tree)
+          when (eq (node-state node) :expanded)
+          do (vector-push-extend (node-object node) objects)
+             (setf depth (max depth (node-generation node))))
+    (values objects depth)))
 
-(defmethod tree-control-expanded-objects-setter
-    ((objects <sequence>) (tree <tree-control>) &key (depth 1))
- (declare (dylan-results (objects <sequence>)))
-  (local (local-method expand-one ((node <tree-node>)) (declare (dylan-results))
-          (when (member? (node-object node) objects :test (gadget-test tree))
-            (expand-node tree node)
-            (when (<= (node-generation node) depth)
-              (do expand-one (node-children node))))))
-  (do expand-one (tree-control-root-nodes tree))
+(defun tree-control-expanded-objects-setter (objects tree &key (depth 1))
+  (with-preserved-selection (tree)
+    (labels ((expand-one (node)
+               (when (find-if (lambda (object) (funcall (gadget-test tree) (node-object node) object))
+                              objects)
+                 (open-tree-node tree node)
+                 (when (<= (node-generation node) depth)
+                   (map nil #'expand-one (node-children node))))))
+      (map nil #'expand-one (tree-control-root-nodes tree)))
+    (refresh-visible-tree tree))
   objects)
 
-(defmethod tree-control-expanded-object-count
-    ((tree <tree-control>))
- (declare (dylan-results (count <integer>) (depth <integer>)))
-  (let ((count 0)) (declare (dylan-type count <integer>)))
-  (let ((depth 0)) (declare (dylan-type depth <integer>)))
-  (local (local-method walk-nodes ((node <tree-node>)) (declare (dylan-results))
-          (when (eq (node-state node) :|expanded|)
-            (inc! count 1)
-            (max! depth (node-generation node))
-            (do walk-nodes (node-children node)))))
-  (do walk-nodes (tree-control-root-nodes tree))
-  (values count depth))
+(defun (setf tree-control-expanded-objects) (objects tree &key (depth 1))
+  (tree-control-expanded-objects-setter objects tree :depth depth))
 
+(defun tree-control-expanded-object-count (tree)
+  (multiple-value-bind (objects depth) (tree-control-expanded-objects tree)
+    (values (length objects) depth)))
 
-(defclass <tree-control-state> (<value-gadget-state>) ((dylan-slot
-  sealed constant slot %state-roots :: <sequence> ,
-    :required-init-keyword :roots) (dylan-slot
-  sealed constant slot %state-expanded-objects :: <sequence> ,
-    :required-init-keyword :expanded-objects) (dylan-slot
-  sealed constant slot %state-expanded-depth :: <integer> ,
-    :required-init-keyword :expanded-depth)) (declare (dylan-modifiers sealed)))
+(defstruct tree-control-state roots expanded-objects expanded-depth value selection-p)
 
-(define-domain make sealed singleton (<tree-control-state>))
-(define-domain initialize sealed <tree-control-state>)
+(defmethod gadget-state ((tree tree-control))
+  (multiple-value-bind (objects depth) (tree-control-expanded-objects tree)
+    (make-tree-control-state :roots (copy-seq (tree-control-roots tree))
+                             :expanded-objects objects :expanded-depth depth
+                             :value (gadget-value tree)
+                             :selection-p (plusp (length (gadget-selection tree))))))
 
-(defmethod gadget-state
-    ((tree <tree-control>)) (declare (dylan-results (state <tree-control-state>)))
-  (multiple-value-bind (objects depth) (tree-control-expanded-objects tree))
-  (make <tree-control-state>
-       :value (gadget-value tree)
-       :roots (tree-control-roots tree)
-       :expanded-objects objects
-       :expanded-depth depth))
-
-(defmethod gadget-state-setter
-    ((state <tree-control-state>) (tree <tree-control>))
- (declare (dylan-results (state <tree-control-state>)))
-  (with-busy-cursor tree
-    (setf (tree-control-roots tree) (%state-roots state))
-    (setf (tree-control-expanded-objects tree :depth (%state-expanded-depth state))
-      (%state-expanded-objects state))
-    (next-method)))
-
+(defmethod gadget-state-setter ((state tree-control-state) (tree tree-control))
+  (setf (gadget-selection tree) #())
+  ;; Replay the saved expansions, even if a node initially opened by :DEPTH was closed.
+  (let ((initial-depth (tree-control-initial-depth tree)))
+    (unwind-protect
+         (progn (setf (tree-control-initial-depth tree) 0)
+                (rebuild-tree-roots tree (tree-control-state-roots state)))
+      (setf (tree-control-initial-depth tree) initial-depth)))
+  (tree-control-expanded-objects-setter (tree-control-state-expanded-objects state) tree
+                                        :depth (tree-control-state-expanded-depth state))
+  (when (tree-control-state-selection-p state)
+    (setf (gadget-value tree) (tree-control-state-value state)))
+  state)
 
 ;/ Tree controls nodes
 
-(defmethod make-node
-    ((tree <tree-control>) object &rest initargs &key) (declare (dylan-modifiers sealed))
- (declare (dylan-results (node <tree-node>)))
-  (apply do-make-node tree <tree-node> :object object initargs))
+(defun make-node (tree object &rest initargs)
+  (apply #'do-make-node tree 'tree-node :object object initargs))
 
-(defmethod find-node
-    ((tree <tree-control>) object &key :node parent-node) (declare (dylan-modifiers sealed))
- (declare (dylan-results (node (false-or <tree-node>))))
-  (do-find-node tree object :node parent-node))
+(defgeneric do-make-node (tree node-class &rest initargs))
+(defmethod do-make-node ((tree tree-control) node-class &rest initargs)
+  (apply #'make-instance node-class initargs))
+
+(defun find-node (tree object &key node)
+  (do-find-node tree object :node node))
+
+(defgeneric do-find-node (tree object &key node))
+(defmethod do-find-node ((tree tree-control) object &key node)
+  (labels ((search-nodes (nodes)
+             (loop for candidate across nodes
+                   for found = (if (funcall (gadget-test tree) (node-object candidate) object)
+                                   candidate (search-nodes (node-children candidate)))
+                   when found return found)))
+    (search-nodes (if node (node-children node) (tree-control-root-nodes tree)))))
+
+(defun attach-tree-node (parent node)
+  (if parent
+      (setf (node-generation node) (1+ (node-generation parent))
+            (node-parents node) (vector parent))
+      (setf (node-generation node) 0 (node-parents node) #()))
+  (map nil (lambda (child) (attach-tree-node node child)) (node-children node))
+  node)
 
 ; AFTER indicates which root to place the new root after
-(defmethod add-node
-    ((tree <tree-control>) (parent <tree-control>) (node <tree-node>)
-     &key after setting-roots?) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (let ((roots (tree-control-roots tree))))
-  (let ((root-nodes (tree-control-root-nodes tree))))
-  (setf (node-generation node) 0)
-  (setf (node-parents node) (vector))
-  (add! (gadget-items tree) (node-object node))
-  (do-add-node tree parent node :after after)
-  (let ((index (and after (position root-nodes after)))))
-  ; Insert the new node into the set of roots
-  (unless setting-roots?        (funcall ;--- I'm ashamed...
-    insert-at! roots (node-object node) (or index :|end|)))
-  (insert-at! root-nodes node (or index :|end|)))
+(defun add-node (tree parent node &key after)
+  (do-add-node tree parent node :after after))
 
-; AFTER indicates which of NODE's children to place the new node after
-(defmethod add-node
-    ((tree <tree-control>) (parent <tree-node>) (node <tree-node>)
-     &key after setting-roots?) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (ignore setting-roots?)
-  (let ((children (node-children parent))))
-  (setf (node-generation node) (+ (node-generation parent) 1))
-  (setf (node-parents node) (make <stretchy-vector> :size 1 :fill parent))
-  (add! (gadget-items tree) (node-object node))
-  (do-add-node tree parent node :after after)
-  (let ((index (and after (position children after)))))
-  (insert-at! children node (or index :|end|))
-  (setf (node-state parent) (or (node-state parent) :|contracted|)))
+(defgeneric do-add-node (tree parent node &key after))
+(defmethod do-add-node ((tree tree-control) parent node &key after)
+  (let* ((root-p (eq tree parent))
+         (siblings (if root-p (tree-control-root-nodes tree) (node-children parent)))
+         (position (and after (position after siblings)))
+         (index (if position (1+ position) (length siblings))))
+    (attach-tree-node (unless root-p parent) node)
+    (with-preserved-selection (tree)
+      (if root-p
+          (progn
+            ; Insert the new node into the set of roots
+            ;--- I'm ashamed...
+            (setf (tree-control-root-nodes tree) (insert-collection-element siblings node index)
+                (%tree-roots tree) (insert-collection-element (tree-control-roots tree) (node-object node) index)))
+          ; AFTER indicates which of NODE's children to place the new node after
+          (setf (%node-children parent) (insert-collection-element siblings node index)
+                (node-state parent) (or (node-state parent) :contracted)))
+      (refresh-visible-tree tree)))
+  node)
 
-(defmethod remove-node
-    ((tree <tree-control>) (node <tree-node>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (let ((roots (tree-control-roots tree))))
-  (let ((root-nodes (tree-control-root-nodes tree))))
-  (remove! (gadget-items tree) (node-object node))
-  (remove! roots (node-object node))        (funcall ; just in case...
-  remove! root-nodes node)
+(defgeneric do-add-nodes (tree parent nodes &key after))
+(defmethod do-add-nodes ((tree tree-control) parent nodes &key after)
+  (map nil (lambda (node) (do-add-node tree parent node :after after)) nodes))
+
+(defun remove-node (tree node)
   (do-remove-node tree node))
 
-(defmethod node-children-setter
-    ((children <sequence>) (node <tree-node>))
- (declare (dylan-results (children <sequence>)))
-  (setf (node-state node) nil)
-  (setf (%node-children node) (as <stretchy-vector> children)))
+(defgeneric do-remove-node (tree node))
+(defmethod do-remove-node ((tree tree-control) node)
+  (let* ((parent (when (plusp (length (node-parents node))) (aref (node-parents node) 0)))
+         (siblings (if parent (node-children parent) (tree-control-root-nodes tree)))
+         (index (position node siblings)))
+    (when index
+      (with-preserved-selection (tree)
+        (if parent (setf (%node-children parent) (remove-collection-element siblings index))
+            (setf (tree-control-root-nodes tree) (remove-collection-element siblings index) ; just in case...
+                  (%tree-roots tree) (remove-collection-element (tree-control-roots tree) index)))
+        (setf (node-parents node) #())
+        (refresh-visible-tree tree))
+      node)))
 
-(defmethod expand-node
-    ((tree <tree-control>) (node <tree-node>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
+(defmethod (setf node-children) (children (node tree-node))
+  (setf (node-state node) nil
+        (%node-children node) (map 'vector (lambda (child) (attach-tree-node node child)) children))
+  children)
+
+(defun tree-node-has-children-p (tree node)
+  (if (node-state node) (plusp (length (node-children node)))
+      (funcall (tree-control-children-predicate tree) (node-object node))))
+
+(defun open-tree-node (tree node)
   (unless (node-state node)
-    (with-busy-cursor tree
-      ; If no items have ever been added, do it now
-      (let ((children-predicate (tree-control-children-predicate tree))))
-      (when (children-predicate (node-object node))
-        (let ((children-generator (tree-control-children-generator tree))))
-        (let ((objects (children-generator (node-object node)))))
-        (let ((nodes (map-as <simple-vector>
-                           (lambda (object) (make-node tree object)) objects))))
-        (do-add-nodes tree node nodes))
-      (setf (node-state node) :|contracted|)))
-  (when (eq (node-state node) :|contracted|)
-    (setf (node-state node) :|expanded|)
-    (do-expand-node tree node)))
+    ; If no items have ever been added, do it now
+    (when (tree-node-has-children-p tree node)
+      (setf (%node-children node)
+            (map 'vector (lambda (object) (attach-tree-node node (make-node tree object)))
+                 (funcall (tree-control-children-generator tree) (node-object node)))))
+    (setf (node-state node) :contracted))
+  (setf (node-state node) :expanded))
 
-(defmethod contract-node
-    ((tree <tree-control>) (node <tree-node>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (when (eq (node-state node) :|expanded|)
-    (setf (node-state node) :|contracted|)
-    (do-contract-node tree node)))
+(defun expand-node (tree node)
+  (do-expand-node tree node))
 
-(defmethod ensure-node-visible
-    ((tree <tree-control>) (node <tree-node>)) (declare (dylan-results))
+(defgeneric do-expand-node (tree node))
+(defmethod do-expand-node ((tree tree-control) node)
+  (unless (eq (node-state node) :expanded)
+    (with-preserved-selection (tree) (open-tree-node tree node) (refresh-visible-tree tree)))
+  node)
+
+(defun contract-node (tree node)
+  (do-contract-node tree node))
+
+(defgeneric do-contract-node (tree node))
+(defmethod do-contract-node ((tree tree-control) node)
+  (when (eq (node-state node) :expanded)
+    (with-preserved-selection (tree)
+      (setf (node-state node) :contracted)
+      (refresh-visible-tree tree)))
+  node)
+
+(defun ensure-node-visible (tree node)
   ; The back-end is expected to fill this in
-  nil)
-
+  (when (plusp (length (node-parents node)))
+    (let ((parent (aref (node-parents node) 0)))
+      (ensure-node-visible tree parent)
+      (expand-node tree parent)))
+  node)
 
 ;/ Node state changed callback
 
-(defmethod execute-node-state-changed-callback
-    ((tree <tree-control>) client id (node <tree-node>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (ignore client id)
-  (let ((callback (tree-node-state-changed-callback tree))))
-  (cond (callback
-    (execute-callback tree callback tree node))
-  (t
-    (do-execute-node-state-changed-callback tree client id node))))
+(defun execute-node-state-changed-callback (tree node)
+  (let ((callback (tree-node-state-changed-callback tree)))
+    (when callback (funcall callback tree node))))
 
-(defmethod do-execute-node-state-changed-callback
-    ((tree <tree-control>) client id (node <tree-node>)) (declare (dylan-results))
-  (ignore client id node)
-  nil)
+(defun tree-node-x (node) (+ 6 (* 16 (node-generation node))))
 
-(defclass <node-state-changed-gadget-event> (<gadget-event>) ((dylan-slot
-  sealed constant slot event-tree-node ,
-    :required-init-keyword :node)) (declare (dylan-modifiers sealed)))
+(defmethod collection-click ((tree tree-control) x y event)
+  (let ((index (floor y +collection-row-height+)))
+    (when (< -1 index (length (tree-visible-nodes tree)))
+      (let* ((node (aref (tree-visible-nodes tree) index)) (left (tree-node-x node)))
+        (if (and (tree-control-show-buttons-p tree) (<= left x (+ left 12))
+                 (tree-node-has-children-p tree node))
+            (unless (typep event 'double-click-event)
+              (if (eq (node-state node) :expanded) (contract-node tree node) (expand-node tree node))
+              (execute-node-state-changed-callback tree node))
+            (call-next-method))))))
 
-(define-domain make sealed singleton (<node-state-changed-gadget-event>))
-(define-domain initialize sealed <node-state-changed-gadget-event>)
-
-(defmethod handle-event
-    ((tree <tree-control>) (event <node-state-changed-gadget-event>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (execute-node-state-changed-callback
-    tree (gadget-client tree) (gadget-id tree) (event-tree-node event)))
-
-(defun distribute-node-state-changed-callback
-    ((tree <tree-control>) (node <tree-node>)) (declare (dylan-results))
-  (distribute-event (port tree)
-                   (make <node-state-changed-gadget-event>
-                        :gadget tree
-                        :node node)))
+(defmethod paint-collection-row ((tree tree-control) medium object index y selected-p)
+  (let* ((node (aref (tree-visible-nodes tree) index)) (left (tree-node-x node))
+         (text-color (if selected-p #xffffff #x222222)))
+    (when (and (tree-control-show-edges-p tree)
+               (or (> (node-generation node) 1)
+                   (and (= (node-generation node) 1) (tree-control-show-root-edges-p tree))))
+      (draw-line medium (- left 9) y (- left 9) (+ y 10) :color text-color)
+      (draw-line medium (- left 9) (+ y 10) (1- left) (+ y 10) :color text-color))
+    (when (and (tree-control-show-buttons-p tree) (tree-node-has-children-p tree node))
+      (draw-text medium (if (eq (node-state node) :expanded) "-" "+") left (+ y 15) :color text-color))
+    (draw-text medium (or (node-label node) (collection-gadget-item-label tree object))
+               (+ left 15) (+ y 15) :color text-color)))

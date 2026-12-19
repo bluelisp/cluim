@@ -5,11 +5,10 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-library duim-dcs
-  use dylan
+(defpackage #:cluim.dcs
+  (:use #:cl #:cluim)
+  (:nicknames #:duim-dcs))
 
-  use duim-utilities
-  use duim-geometry
-
-  export duim-dcs
-  export duim-dcs-internals)
+(defpackage #:cluim.dcs-internals
+  (:use #:cl #:cluim.dcs #:cluim.utilities #:cluim.geometry-internals)
+  (:nicknames #:duim-dcs-internals))

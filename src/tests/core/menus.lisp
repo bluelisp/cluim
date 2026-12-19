@@ -6,65 +6,66 @@
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
 
+(in-package #:cluim.reference-tests)
+
+(export 'run-upstream-menu-tests)
+
 ;/----------------------------------------------------------------------------
 ;/ Menu tests
 ;/----------------------------------------------------------------------------
 
-(define-test frame-menu-bar-test
-  (let ((works-component (make-test-pane <menu-box> :items (list "update" "clone")))))
-  (let ((works-menu (make-test-pane <menu>
-                     :label "works"
-                     :items (vector works-component "quit")))))
-  (let ((help-menu (make-test-pane <menu>
-                     :label "help"
-                     :items (list "about dylanworks")))))
-  (let ((menu-bar (make-test-pane <menu-bar>))))
-  (add-child menu-bar works-menu)
-  (add-child menu-bar help-menu)
-  (let ((frame (make-test-frame <test-frame> :menu-bar menu-bar))))
-  frame)
+(defun frame-menu-bar-test ()
+  (let* ((works-component (make-menu-box-pane :items '("update" "clone")))
+         (works-menu (make-test-pane 'menu :label "works"
+                                     :children (vector works-component
+                                                       (make-menu-button :label "quit"))))
+         (help-menu (make-test-pane 'menu :label "help"
+                                    :children (list (make-menu-button :label "about dylanworks"))))
+         (menu-bar (make-test-pane 'menu-bar)))
+    (add-child menu-bar works-menu)
+    (add-child menu-bar help-menu)
+    (let ((frame (make-test-frame 'test-frame :menu-bar menu-bar)))
+      (unwind-protect
+           (check-equal "Explicit menu bar installed" (frame-menu-bar frame) menu-bar)
+        (destroy-frame frame)))))
 
-(define-test menu-parents-test
-  (let ((button (make-test-pane <menu-button> :label "test"))))
-  (let ((component (make-test-pane <menu-box>
-                     :selection-mode :|single|
-                     :children (vector button)))))
-  (check-equal "Initial menu button parent" (sheet-parent button) component)
-  (let ((menu (make-test-pane <menu> :children (vector component)))))
-  (check-equal "Initial menu component parent"
-              (sheet-parent component) menu)
-  (let ((menu-bar (make-test-pane <menu-bar> :children (vector menu)))))
-  (check-equal "Initial menu parent" (sheet-parent menu) menu-bar)
-  (let ((frame (make-test-frame <test-frame> :menu-bar menu-bar))))
-  (check-true "Initial menu bar parent"
-             (subchild? (top-level-sheet frame) menu-bar))
-  frame)
+(defun menu-parents-test ()
+  (let* ((button (make-menu-button :label "test" :selection-mode :single))
+         (component (make-menu-box-pane :selection-mode :single :children (vector button))))
+    (check-equal "Initial menu button parent" (sheet-parent button) component)
+    (let ((menu (make-test-pane 'menu :children (vector component))))
+      (check-equal "Initial menu component parent" (sheet-parent component) menu)
+      (let ((menu-bar (make-test-pane 'menu-bar :children (vector menu))))
+        (check-equal "Initial menu parent" (sheet-parent menu) menu-bar)
+        (let ((frame (make-test-frame 'test-frame :menu-bar menu-bar)))
+          (unwind-protect
+               (check-true "Initial menu bar parent"
+                           (sheet-ancestor-p menu-bar (top-level-sheet frame)))
+            (destroy-frame frame)))))))
 
 
 ;/ Menu box pane testing
 
-(defmethod test-menu-box-panes-buttons ()
-  (test-gadget-box-pane-buttons <push-menu-box>)
-  (test-gadget-box-pane-buttons <radio-menu-box>)
-  (test-gadget-box-pane-buttons <check-menu-box>))
+(defun test-menu-box-panes-buttons ()
+  (test-gadget-box-pane-buttons 'push-menu-box-pane)
+  (test-gadget-box-pane-buttons 'radio-menu-box-pane)
+  (test-gadget-box-pane-buttons 'check-menu-box-pane))
 
-(defmethod test-menu-box-panes-button-selections ()
-  (let ((rbp (make-collection-gadget <radio-menu-box>))))
-  (verify-gadget-box-pane-button-selection rbp)
-  (let ((cbp (make-collection-gadget <check-menu-box>
-                                   :selection (list 0 2)))))
-  (verify-gadget-box-pane-button-selection cbp)
-  cbp)
+(defun test-menu-box-panes-button-selections ()
+  (let ((rbp (make-collection-gadget 'radio-menu-box-pane)))
+    (verify-gadget-box-pane-button-selection rbp))
+  (let ((cbp (make-collection-gadget 'check-menu-box-pane :selection (list 0 2))))
+    (verify-gadget-box-pane-button-selection cbp)
+    cbp))
 
-(define-test menu-box-panes-test
+(defun menu-box-panes-test ()
   (test-menu-box-panes-buttons)
   (test-menu-box-panes-button-selections))
 
 
-
 ;/ Define the menus test suite
 
-(define-suite duim-menus-suite
-  test frame-menu-bar-test
-  test menu-parents-test
-  test menu-box-panes-test)
+(defun run-upstream-menu-tests ()
+  (frame-menu-bar-test)
+  (menu-parents-test)
+  (menu-box-panes-test))

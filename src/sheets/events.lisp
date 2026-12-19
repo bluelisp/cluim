@@ -5,623 +5,525 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+(in-package #:cluim)
+
 ;/ Input Sheets and Events
 
+(export '(event event-p event-timestamp event-client event-sheet event-modifier-state
+          input-focus-event input-focus-in-event input-focus-out-event
+          keyboard-event key-press-event key-release-event event-key-name event-character event-text
+          pointer-event pointer-motion-event button-press-event button-release-event
+          event-button event-x event-y +shift-key+ +control-key+ +alt-key+ modifier-state
+          handle-event dispatch-event frame-input-focus frame-command-table
+          move-focus capture-pointer release-pointer pointer-capture gadget-enabled-p))
+
 ;/ Event protocol
-(define-protocol <<event-protocol>>
   ; General events
-  getter (event-timestamp event :: <event>) (=> integer)
-  getter (event-client event :: <event>) (=> client)
-  getter (event-modifier-state event :: <event>) (=> integer)
+  (defgeneric event-timestamp (event))
+  (defgeneric event-client (event))
+  (defgeneric event-modifier-state (event))
   ; Pointer events and some gadget events, too
-  getter (event-button event :: <event>) (=> integer)
-  getter (event-x event :: <event>) (=> x)
-  getter (event-y event :: <event>) (=> y)
+  (defgeneric event-button (event))
+  (defgeneric event-x (event))
+  (defgeneric event-y (event))
   ; Pointer events
-  getter (event-pointer event :: <pointer-event>) (=> pointer)
-  getter (boundary-event-kind event :: <pointer-event>) (=> keyword)
+  (defgeneric event-pointer (event))
+  (defgeneric boundary-event-kind (event))
   ; Keyboard events and some gadget events, too
-  getter (event-character event :: <event>) (=> char :: (false-or <character>))
-  getter (event-key-name event :: <event>) (=> keysym)
+  (defgeneric event-character (event))
+  (defgeneric event-key-name (event))
   ; Window events
-  getter (event-region event :: <window-event>) (=> region :: <region>))
+  (defgeneric event-region (event))
 
 
 ;/ Event types
 
-(defparameter *event-timestamp* 0 (declare (dylan-modifiers locked)) (declare (dylan-type *event-timestamp* <integer>)))
+(defvar *event-timestamp* 0)
+(defvar *event-timestamp-lock*
+  #+sb-thread (sb-thread:make-mutex :name "Event timestamps")
+  #+ccl (ccl:make-lock "Event timestamps")
+  #-(or sb-thread ccl) nil)
 
-(defun next-event-timestamp () (declare (dylan-modifiers inline)) (declare (dylan-results (timestamp <integer>)))
-  (atomic-increment! *event-timestamp*))
+(defun next-event-timestamp ()
+  #+sb-thread (sb-thread:with-mutex (*event-timestamp-lock*) (incf *event-timestamp*))
+  #+ccl (ccl:with-lock-grabbed (*event-timestamp-lock*) (incf *event-timestamp*))
+  #-(or sb-thread ccl) (incf *event-timestamp*))
+
+;; The CL entry point also accepts synthetic events without an initial target.
+(defclass event ()
+  ((timestamp :initarg :timestamp :initform (next-event-timestamp) :reader event-timestamp)
+   (sheet :initarg :sheet :initform nil :accessor event-sheet)
+   (modifier-state :initarg :modifier-state :initform 0 :reader event-modifier-state)))
+
+(defun event-p (object)
+  (typep object 'event))
+
+(defmethod event-client ((event event))
+  (event-sheet event))
 
 
 ;--- We could implement an event resource by adding a 'make' method
 ;--- on <basic-event>, but that would require explicit deallocation
-(defclass <basic-event> (<event>) ((dylan-slot
-  sealed constant slot event-timestamp = next-event-timestamp () ,
-    :init-keyword :timestamp)) (declare (dylan-modifiers open abstract primary)))
+(defclass basic-event (event) ())
 
-(defmethod event-client ((event <basic-event>)) (declare (dylan-results client))
+(defmethod event-client ((event basic-event))
   nil)
 
 
-(defclass <sheet-event> (<basic-event>) ((dylan-slot
-  sealed slot event-sheet :: false-or (<sheet>) ,
-    :required-init-keyword :sheet)) (declare (dylan-modifiers open abstract primary)))
+(defclass sheet-event (basic-event) ())
 
 (defmethod event-client
-    ((event <sheet-event>)) (declare (dylan-results (sheet (false-or <sheet>))))
+    ((event sheet-event))
   (event-sheet event))
 
 
-(defclass <frame-event> (<basic-event>) ((dylan-slot
-  sealed slot event-frame :: false-or (<frame>) ,
-    :required-init-keyword :frame)) (declare (dylan-modifiers open abstract primary)))
+(defclass frame-event (basic-event)
+  ((frame :accessor event-frame
+    :initarg :frame :initform (error "A frame event requires :frame."))))
 
 (defmethod event-client
-    ((event <frame-event>)) (declare (dylan-results (frame (false-or <frame>))))
+    ((event frame-event))
   (event-frame event))
 
 ; This event gets sent when the entire port gets shut down
-(defclass <port-terminated-event> (<frame-event>) ((dylan-slot
-  sealed constant slot port-terminated-condition ,
-    :required-init-keyword :condition)) (declare (dylan-modifiers sealed)))
+(defclass port-terminated-event (frame-event)
+  ((condition :reader port-terminated-condition
+    :initarg :condition :initform (error "A port termination requires :condition."))))
 
 
 ; Note that the 'event-modifier-state' records the state at the time that
 ; the event occurred, and hence can be different from 'port-modifier-state'
-(defclass <device-event> (<sheet-event>) ((dylan-slot
-  sealed constant slot event-modifier-state :: <integer> = 0 ,
-    :init-keyword :modifier-state)) (declare (dylan-modifiers open abstract primary)))
+(defclass device-event (sheet-event) ())
 
-(defun event-matches-modifiers?
-    ((event <device-event>) &rest modifiers) (declare (dylan-modifiers inline)) (declare (dylan-results (matches? <boolean>)))
-  (dynamic-extent modifiers)
-  (not (zero? (logand (event-modifier-state event) (apply make-modifier-state modifiers)))))
+(defconstant +shift-key+ 1)
+(defconstant +control-key+ 2)
+(defconstant +alt-key+ 4)
+
+(defun modifier-state (modifiers)
+  (logior (if (member :shift modifiers) +shift-key+ 0)
+          (if (member :control modifiers) +control-key+ 0)
+          (if (or (member :alt modifiers) (member :meta modifiers)) +alt-key+ 0)))
+
+(defun event-matches-modifiers-p
+    (event &rest modifiers)
+  (declare (dynamic-extent modifiers))
+  (logtest (event-modifier-state event) (apply #'make-modifier-state modifiers)))
 
 
-(defclass <input-focus-event> (<sheet-event>) () (declare (dylan-modifiers open abstract primary)))
+(defclass input-focus-event (sheet-event) ())
 
-(defclass <input-focus-in-event> (<input-focus-event>) () (declare (dylan-modifiers sealed)))
+(defclass input-focus-in-event (input-focus-event) ())
 
-(defclass <input-focus-out-event> (<input-focus-event>) () (declare (dylan-modifiers sealed)))
+(defclass input-focus-out-event (input-focus-event) ())
 
 
-(defclass <keyboard-event> (<device-event>) ((dylan-slot
-  sealed constant slot event-key-name = nil ,
-    :init-keyword :key-name) (dylan-slot
+(defclass keyboard-event (device-event)
+  ((key-name :reader event-key-name :initform nil
+    :initarg :key-name)
   ; This is #f for keyboard events that don't correspond to
   ; characters in the standard character set
-  sealed constant slot event-character :: false-or (<character>) = nil ,
-    :init-keyword :character)) (declare (dylan-modifiers open abstract primary)))
+   (character :initarg :character)
+   (text :initarg :text :initform nil :reader event-text)))
 
-(defclass <key-press-event> (<keyboard-event>) () (declare (dylan-modifiers sealed)))
+(defmethod event-character ((event keyboard-event))
+  (if (slot-boundp event 'character)
+      (slot-value event 'character)
+      (let ((text (event-text event)))
+        (when (= 1 (length text)) (char text 0)))))
 
-(defclass <key-release-event> (<keyboard-event>) () (declare (dylan-modifiers sealed)))
+(defclass key-press-event (keyboard-event) ())
+
+(defclass key-release-event (keyboard-event) ())
 
 
-(defclass <pointer-event> (<device-event>) ((dylan-slot
-  sealed constant slot event-x :: false-or (<integer>) = nil ,
-    :init-keyword :x) (dylan-slot
-  sealed constant slot event-y :: false-or (<integer>) = nil ,
-    :init-keyword :y) (dylan-slot
-  sealed constant slot event-pointer :: false-or (<pointer>) ,
-    :required-init-keyword :pointer)) (declare (dylan-modifiers open abstract primary)))
+(defclass pointer-event (device-event)
+  ((x :reader event-x :initform nil
+    :initarg :x)
+   (y :reader event-y :initform nil
+    :initarg :y)
+   (pointer :reader event-pointer :initform nil
+    :initarg :pointer)
+   ;; Synthetic motion events may also supply a button.
+   (button :initarg :button :initform nil :reader event-button)))
 
 ; Note that the 'event-button' records the button state at the time that
 ; the event occurred, and hence can be different from 'pointer-button-state'
-(defclass <pointer-button-event> (<pointer-event>) ((dylan-slot
-  sealed constant slot event-button = nil ,
-    :init-keyword :button)) (declare (dylan-modifiers open abstract primary)))
+(defclass pointer-button-event (pointer-event) ())
 
-(defclass <button-press-event> (<pointer-button-event>) () (declare (dylan-modifiers sealed)))
+(defclass button-press-event (pointer-button-event) ())
 
-(defclass <button-release-event> (<pointer-button-event>) () (declare (dylan-modifiers sealed)))
+(defclass button-release-event (pointer-button-event) ())
 
 ; This gets generated when a button press is seen within a certain (small)
 ; amount of time of a previous button press.  Generating a double click event
 ; resets the clock, so that the next press will be an ordinary one.
-(defclass <double-click-event> (<button-press-event>) () (declare (dylan-modifiers sealed)))
+(defclass double-click-event (button-press-event) ())
 
-(defclass <pointer-motion-event> (<pointer-event>) () (declare (dylan-modifiers sealed)))
+(defclass pointer-motion-event (pointer-event) ())
 
 ; Like pointer motion, but with a button held down
-(defclass <pointer-drag-event>
-    (<pointer-motion-event> <pointer-button-event>) () (declare (dylan-modifiers sealed)))
+(defclass pointer-drag-event
+    (pointer-motion-event pointer-button-event) ())
 
-(defconstant <boundary-event-kind> (one-of :|ancestor| :|virtual| :|inferior|
-             :|nonlinear| :|nonlinear-virtual| nil))
+(deftype boundary-event-kind ()
+  '(member :ancestor :virtual :inferior
+           :nonlinear :nonlinear-virtual nil))
 
-(defclass <pointer-boundary-event> (<pointer-motion-event>) ((dylan-slot
-  sealed constant slot boundary-event-kind :: <boundary-event-kind> = nil ,
-    :init-keyword :kind)) (declare (dylan-modifiers sealed)))
+(defclass pointer-boundary-event (pointer-motion-event)
+  ((kind :reader boundary-event-kind :type boundary-event-kind :initform nil
+    :initarg :kind)))
 
-(defclass <pointer-enter-event> (<pointer-boundary-event>) () (declare (dylan-modifiers sealed)))
+(defclass pointer-enter-event (pointer-boundary-event) ())
 
-(defclass <pointer-exit-event> (<pointer-boundary-event>) () (declare (dylan-modifiers sealed)))
-
-
-(defclass <window-event> (<sheet-event>) ((dylan-slot
-  sealed constant slot event-region :: <region> ,
-    :required-init-keyword :region)) (declare (dylan-modifiers open abstract primary)))
-
-(defclass <window-configuration-event> (<window-event>) () (declare (dylan-modifiers sealed)))
-
-(defclass <window-repaint-event> (<window-event>) () (declare (dylan-modifiers sealed)))
+(defclass pointer-exit-event (pointer-boundary-event) ())
 
 
-(defclass <timer-event> (<frame-event>) () (declare (dylan-modifiers sealed)))
+(defclass window-event (sheet-event)
+  ((region :reader event-region
+    :initarg :region :initform (error "A window event requires :region."))))
+
+(defclass window-configuration-event (window-event) ())
+
+(defclass window-repaint-event (window-event) ())
+
+
+(defclass timer-event (frame-event) ())
 
 
 ;/ Seal some domains for the concrete event classes
 
-(define-domain make sealed singleton (<port-terminated-event>))
-(define-domain initialize sealed <port-terminated-event>)
-
-(define-domain make sealed singleton (<input-focus-in-event>))
-(define-domain initialize sealed <input-focus-in-event>)
-
-(define-domain make sealed singleton (<input-focus-out-event>))
-(define-domain initialize sealed <input-focus-out-event>)
-
-(define-domain make sealed singleton (<key-press-event>))
-(define-domain initialize sealed <key-press-event>)
-
-(define-domain make sealed singleton (<key-release-event>))
-(define-domain initialize sealed <key-release-event>)
-
-(define-domain make sealed singleton (<button-press-event>))
-(define-domain initialize sealed <button-press-event>)
-
-(define-domain make sealed singleton (<button-release-event>))
-(define-domain initialize sealed <button-release-event>)
-
-(define-domain make sealed singleton (<double-click-event>))
-(define-domain initialize sealed <double-click-event>)
-
-(define-domain make sealed singleton (<pointer-motion-event>))
-(define-domain initialize sealed <pointer-motion-event>)
-
-(define-domain make sealed singleton (<pointer-drag-event>))
-(define-domain initialize sealed <pointer-drag-event>)
-
-(define-domain make sealed singleton (<pointer-enter-event>))
-(define-domain initialize sealed <pointer-enter-event>)
-
-(define-domain make sealed singleton (<pointer-exit-event>))
-(define-domain initialize sealed <pointer-exit-event>)
-
-(define-domain make sealed singleton (<window-configuration-event>))
-(define-domain initialize sealed <window-configuration-event>)
-
-(define-domain make sealed singleton (<window-repaint-event>))
-(define-domain initialize sealed <window-repaint-event>)
-
-(define-domain make sealed singleton (<timer-event>))
-(define-domain initialize sealed <timer-event>)
+;; CLOS leaves construction and initialization open to specialization.
 
 
 ;/ Event processing and handling
 
-(define-protocol <<input-sheet-protocol>> <<sheet-protocol>>
-  getter (sheet-event-queue
-    sheet :: <abstract-sheet>) (=> queue :: (false-or <event-queue>))
-  setter (sheet-event-queue-setter
-    queue :: (false-or <event-queue>) sheet :: <abstract-sheet>)
- (=> queue :: (false-or <event-queue>)))
+(export '(basic-event sheet-event frame-event event-frame port-terminated-event
+          port-terminated-condition device-event event-matches-modifiers-p
+          pointer-button-event double-click-event pointer-drag-event pointer-boundary-event
+          boundary-event-kind pointer-enter-event pointer-exit-event event-pointer
+          window-event event-region window-configuration-event window-repaint-event timer-event
+          sheet-event-queue event-handler distribute-event do-distribute-event do-dispatch-event
+          queue-event handle-button-event sheet-handles-events-p sheet-handles-keyboard-p
+          read-event read-event-no-hang peek-event unread-event event-pending-p wait-for-event
+          generate-trigger-event sheet-with-event-queue-mixin standard-input-mixin
+          immediate-input-mixin delegate-input-mixin delegate-sheet-delegate null-input-mixin
+          repaint-sheet repaint-sheet-region repaint-children queue-repaint do-queue-repaint
+          handle-repaint sheet-handles-repaint-p do-with-atomic-redisplay
+          sheet-with-repainting-mixin standard-repainting-mixin immediate-repainting-mixin
+          null-repainting-mixin generate-crossing-events function-event event-function
+          distribute-function-event))
+
+(defgeneric sheet-event-queue (sheet))
+(defgeneric (setf sheet-event-queue) (queue sheet))
 
 ; A "client" is typically either a sheet or a frame
-(define-protocol <<event-handling-protocol>>
   ; This is called from the port event-processing loop, and run in the
   ; event thread (if there is one).  It decides which sheet the event
   ; should be dispatched to, and generates crossing events if necessary.
-  function (distribute-event
-    port :: (false-or <abstract-port>) event :: <event>) (=>)
-  function (do-distribute-event
-    port :: <abstract-port> event :: <event>) (=>)
+(defgeneric distribute-event (port event))
+(defgeneric do-distribute-event (port event))
   ; This is called by 'distribute-event' to actually send the event to
   ; right sheet in an asynchronous fashion.  This might entail handling
   ; the event immediately, or queuing it for handling in the user thread.
-  function (dispatch-event client event :: <event>) (=>)
-  function (do-dispatch-event client event :: <event>) (=>)
+(defgeneric dispatch-event (client event)
+  (:documentation "Dispatch once. Frame pointer input uses window coordinates; handlers see target-local coordinates."))
+(defgeneric do-dispatch-event (client event))
   ; Usually called from 'dispatch-event', which means that the most common
   ; way of dealing with the event "in an asynchronous fashion" is to postpone
   ; dealing with it until you can deal with it "in a synchronous fashion".
   ; The main contract of 'queue-event' is to synchronize events with the
   ; application progress, by putting the events in a queue.
-  function (queue-event client event) (=>)
+(defgeneric queue-event (client event))
   ; "Do what needs to be done" to handle the event.
-  getter (event-handler
-    client) (=> handler :: (false-or <event-handler>))
-  setter (event-handler-setter
-    handler :: (false-or <event-handler>) client)
- (=> handler :: (false-or <event-handler>))
-  function (handle-event
-    handler :: <event-handler> event :: <event>) (=>)
-  function (handle-button-event
-    handler :: <event-handler> event :: <pointer-button-event> button) (=>)
-  function (sheet-handles-events?
-    sheet :: <abstract-sheet>) (=> true? :: <boolean>)
-  function (sheet-handles-keyboard?
-    sheet :: <abstract-sheet>) (=> true? :: <boolean>)
+(defgeneric handle-event (client event)
+  (:documentation "Return true to consume EVENT, otherwise frame dispatch continues up the sheet tree."))
+(defgeneric handle-button-event (handler event button))
+(defgeneric sheet-handles-events-p (sheet))
+(defgeneric sheet-handles-keyboard-p (sheet))
   ; Primitive event queue management
-  function (read-event sheet) (=> event :: <event>)
-  function (read-event-no-hang sheet) (=> event :: (false-or <event>))
-  function (peek-event sheet &key event-class) (=> event :: (false-or <event>))
-  function (unread-event sheet event) (=>)
-  function (event-pending? sheet) (=> true? :: <boolean>)
-  function (wait-for-event sheet &key timeout) (=> timed-out? :: <boolean>)
+(defgeneric read-event (sheet))
+(defgeneric read-event-no-hang (sheet))
+(defgeneric peek-event (sheet &key event-class))
+(defgeneric unread-event (sheet event))
+(defgeneric event-pending-p (sheet))
+(defgeneric wait-for-event (sheet &key timeout))
   ; Force the back-end to generate a null event so that the event loop runs
-  function (generate-trigger-event
-    port :: <abstract-port> sheet :: <abstract-sheet>) (=>))
+(defgeneric generate-trigger-event (port sheet))
 
+(defmethod generate-trigger-event ((port port) (sheet sheet)) nil)
 
-(defmethod generate-trigger-event
-    ((port <basic-port>) (sheet <sheet>)) (declare (dylan-results))
-  nil)
-
-
-(defmethod handle-event
-    ((handler <event-handler>) (event <event>)) (declare (dylan-results))
-  (ignore handler event)
+(defmethod handle-event ((handler event-handler) (event event))
   #| warn("Ignoring event %= for event handler %=", handler, event); |#
   nil)
 
-(defmethod handle-event
-    ((handler <event-handler>) (event <pointer-button-event>)) (declare (dylan-results))
+(defmethod handle-event ((handler event-handler) (event pointer-button-event))
   (handle-button-event handler event (event-button event)))
 
 ; Default method does nothing, but users can do better...
-(defmethod handle-button-event
-    ((handler <event-handler>) (event <pointer-button-event>) button) (declare (dylan-results))
+(defmethod handle-button-event ((handler event-handler) (event pointer-button-event) button)
+  (declare (ignore button))
   nil)
 
 ; Default method on non-sheet event handlers does nothing
-(defmethod handle-event
-    ((handler <event-handler>) (event <window-repaint-event>)) (declare (dylan-results))
-  nil)
+(defmethod handle-event ((handler event-handler) (event window-repaint-event)) nil)
 
 ; Default method on sheets repaints the sheet, which is usually the right thing
-(defmethod handle-event
-    ((sheet <sheet>) (event <window-repaint-event>)) (declare (dylan-results))
+(defmethod handle-event ((sheet sheet) (event window-repaint-event))
   (repaint-sheet sheet (event-region event)))
 
-(defmethod handle-event
-    ((handler <event-handler>) (event <port-terminated-event>)) (declare (dylan-results))
-  (error "The port for frame %= died unexpectedly" (event-frame event)))
+(defmethod handle-event ((handler event-handler) (event port-terminated-event))
+  (error "The port for frame ~S died unexpectedly: ~A" (event-frame event)
+         (port-terminated-condition event)))
 
 
 ; Having the event queue (and handler) in each sheet allows different
 ; sheets in the same frame to have different event queues and handlers.
 ;--- Would it be better to just get the event queue from the frame?
-(defclass <sheet-with-event-queue-mixin> (<abstract-sheet>) ((dylan-slot
-  sealed slot sheet-event-queue :: false-or (<event-queue>) = nil ,
-    :init-keyword :event-queue) (dylan-slot
-  sealed slot event-handler :: false-or (<event-handler>) = nil ,
-    :init-keyword :event-handler)) (declare (dylan-modifiers open abstract)))
+(defclass sheet-with-event-queue-mixin (abstract-sheet)
+  ((event-handler :initarg :event-handler :initform nil :accessor event-handler)))
 
-(defmethod initialize
-    ((sheet <sheet-with-event-queue-mixin>) &key)
-  (next-method)
-  (unless (event-handler sheet)
-    (setf (event-handler sheet) sheet)))
+(defmethod initialize-instance :after ((sheet sheet-with-event-queue-mixin) &key)
+  (unless (event-handler sheet) (setf (event-handler sheet) sheet)))
 
-(define-thread-slot event-handler :: false-or (<event-handler>) of type-union (<abstract-sheet> , <abstract-frame>))
+(defmethod event-handler ((sheet sheet)) sheet)
+(defmethod event-handler :around ((sheet sheet-with-event-queue-mixin))
+  (or (slot-value sheet 'event-handler) sheet))
+;; BASIC-FRAME supplies its event-handler default with the frame protocol.
 
-(defmethod event-handler
-    ((sheet <sheet>)) (declare (dylan-results (handler <sheet>)))
-  sheet)
+(defmethod sheet-handles-events-p ((sheet abstract-sheet)) nil)
+(defmethod sheet-handles-events-p ((sheet sheet-with-event-queue-mixin)) t)
+(defmethod sheet-handles-keyboard-p ((sheet sheet)) nil)
 
+(defmethod dispatch-event (client (event event)) (do-dispatch-event client event))
 
-(defmethod sheet-handles-events?
-    ((sheet <sheet>)) (declare (dylan-results (true? <boolean>)))
-  nil)
-
-(defmethod sheet-handles-events?
-    ((sheet <sheet-with-event-queue-mixin>)) (declare (dylan-results (true? <boolean>)))
-  t)
-
-
-(defmethod sheet-handles-keyboard?
-    ((sheet <sheet>)) (declare (dylan-results (true? <boolean>)))
-  nil)
-
-
-(defmethod dispatch-event (client (event <event>)) (declare (dylan-results))
-  (do-dispatch-event client event))
-
-(defmethod dispatch-event
-    ((sheet <sheet-with-event-queue-mixin>) (event <event>)) (declare (dylan-results))
-  (do-dispatch-event sheet event))
-
-(defmethod do-note-sheet-attached
-    ((sheet <sheet-with-event-queue-mixin>)) (declare (dylan-results))
-  (next-method)
-  (unless (sheet-event-queue sheet)
+;; Resolve the queue lazily so regrafting also changes the inherited queue.
+(defmethod sheet-event-queue ((sheet sheet))
+  (or (slot-value sheet 'event-queue)
     ;--- Maybe instead share the event queue with the nearest parent?
-    (let ((top-sheet (top-level-sheet sheet))))
-    (let ((queue (and top-sheet (sheet-event-queue top-sheet)))))
-    (setf (sheet-event-queue sheet) queue)))
+      (let ((top (top-level-sheet sheet)))
+        (and top (not (eq top sheet)) (sheet-event-queue top)))
+      (let ((frame (sheet-frame sheet))) (and frame (frame-event-queue frame)))))
 
-(defmethod queue-event
-    ((sheet <sheet>) (event <event>)) (declare (dylan-results))
-  (warn "Ignoring event %= for client %=" event sheet)
-  nil)
+(defmethod (setf sheet-event-queue) (queue (sheet sheet))
+  (setf (slot-value sheet 'event-queue) queue))
 
-(defmethod queue-event
-    ((sheet <sheet-with-event-queue-mixin>) (event <event>)) (declare (dylan-results))
+(defmethod queue-event ((sheet sheet) (event event))
   ; Push the new event onto the tail of the event queue,
   ; or handle the event directly if there is no queue
-  (let ((queue (sheet-event-queue sheet))))
-  (cond (queue
-    (event-queue-push-last queue event))
-  (t
-    (handle-event (event-handler sheet) event))))
+  (let ((queue (sheet-event-queue sheet)))
+    (cond (queue (event-queue-push-last queue event))
+          ((sheet-handles-events-p sheet) (handle-event (event-handler sheet) event))
+          (t (warn "Ignoring event ~S for client ~S" event sheet) nil))))
 
 
 ;/ Sheet event queue hacking
 
-(defmethod read-event
-    ((sheet <sheet-with-event-queue-mixin>)) (declare (dylan-results (event <event>)))
-  (funcall ; Get the first event in the event queue
-  wait-for-event sheet)
-  (let ((queue (sheet-event-queue sheet))) (declare (dylan-type queue <event-queue>)))
-  (let ((event (event-queue-pop queue))))
-  (unless (instance? event <pointer-motion-event>)
-    (duim-debug-message "  Read event %=, client %=" event (event-client event)))
-  event)
-
-(defmethod unread-event
-    ((sheet <sheet-with-event-queue-mixin>) event) (declare (dylan-results))
-  ; Put the event back at the head of the queue
-  (let ((queue (sheet-event-queue sheet))) (declare (dylan-type queue <event-queue>)))
-  (event-queue-push queue event))
-
-(defmethod peek-event
-    ((sheet <sheet-with-event-queue-mixin>) &key event-class)
- (declare (dylan-results (event (false-or <event>))))
+(defmethod read-event ((sheet sheet))
+  ; Get the first event in the event queue
   (wait-for-event sheet)
-  (let ((queue (sheet-event-queue sheet))) (declare (dylan-type queue <event-queue>)))
-  (let ((event (event-queue-top queue))))
-  (when (or (not event-class) (instance? event event-class))
+  (let ((event (event-queue-pop (sheet-event-queue sheet))))
+    (unless (typep event 'pointer-motion-event)
+      (duim-debug-message "  Read event ~S, client ~S" event (event-client event)))
     event))
 
-(defmethod read-event-no-hang
-    ((sheet <sheet-with-event-queue-mixin>)) (declare (dylan-results (event (false-or <event>))))
+(defmethod unread-event ((sheet sheet) event)
+  ; Put the event back at the head of the queue
+  (event-queue-push (sheet-event-queue sheet) event))
+
+(defmethod peek-event ((sheet sheet) &key event-class)
+  (wait-for-event sheet)
+  (let ((event (event-queue-top (sheet-event-queue sheet))))
+    (when (or (null event-class) (typep event event-class)) event)))
+
+(defmethod read-event-no-hang ((sheet sheet))
   ;--- This knows too much about event queues, but we need to avoid race conditions
-  (let ((queue (sheet-event-queue sheet))) (declare (dylan-type queue <event-queue>)))
-  (with-lock (associated-lock (%non-empty queue))
-    (unless (empty? (%deque queue))
-      (pop (%deque queue)))))
+  (event-queue-pop-no-hang (sheet-event-queue sheet)))
 
-(defmethod event-pending?
-    ((sheet <sheet-with-event-queue-mixin>)) (declare (dylan-results (true? <boolean>)))
-  (let ((queue (sheet-event-queue sheet))) (declare (dylan-type queue <event-queue>)))
-  (not (event-queue-empty? queue)))
+(defmethod event-pending-p ((sheet sheet))
+  (let ((queue (sheet-event-queue sheet))) (and queue (not (event-queue-empty-p queue)))))
 
-(defmethod wait-for-event
-    ((sheet <sheet-with-event-queue-mixin>) &key timeout)
- (declare (dylan-results (timed-out? <boolean>)))
-  (let ((_port (port sheet))))
-  (loop until (event-pending? sheet) do
-    (dylan-select port-event-processor-type (_port)
-      :|n| =>
-        (funcall ; Single threaded, so run the event processing loop right here
-        process-next-event _port :timeout timeout)
-      :|n+1| =>
-        (event-queue-wait (sheet-event-queue sheet) :timeout timeout)
-      :|2n| =>
-        (event-queue-wait (sheet-event-queue sheet) :timeout timeout))))
+(defmethod wait-for-event ((sheet sheet) &key timeout)
+  (let ((queue (or (sheet-event-queue sheet) (error "No event queue for ~S" sheet))))
+    (unless (event-queue-empty-p queue) (return-from wait-for-event nil))
+    (let ((port (port sheet)))
+      (if (and port (eq (port-event-processor-type port) :n))
+          ; Single threaded, so run the event processing loop right here
+          (loop with deadline = (event-deadline timeout)
+                for remaining = (event-time-remaining deadline)
+                while (event-queue-empty-p queue)
+                when (or (eql remaining 0) (process-next-event port :timeout remaining))
+                  return (event-queue-empty-p queue))
+          (event-queue-wait queue :timeout timeout)))))
 
 
 ;/ Standard input
 
 ; Standard input model is to queue most events,
 ; but to handle window configuration events immediately
-(defclass <standard-input-mixin> (<sheet-with-event-queue-mixin>) () (declare (dylan-modifiers open abstract)))
+(defclass standard-input-mixin (sheet-with-event-queue-mixin) ())
 
-(defmethod do-dispatch-event
-    ((sheet <standard-input-mixin>) (event <event>)) (declare (dylan-results))
+(defmethod do-dispatch-event ((sheet standard-input-mixin) (event event))
   (queue-event sheet event))
 
-(defmethod do-dispatch-event
-    ((sheet <standard-input-mixin>) (event <window-configuration-event>)) (declare (dylan-results))
+(defmethod do-dispatch-event ((sheet standard-input-mixin) (event window-configuration-event))
   (when (sheet-direct-mirror sheet)
-    (funcall ; Configuration events on mirrored sheets must update the mirror
-    note-mirror-geometry-changed (port sheet) sheet (event-region event)))
+    ; Configuration events on mirrored sheets must update the mirror
+    (note-mirror-geometry-changed (port sheet) sheet (event-region event)))
   (handle-event (event-handler sheet) event))
 
 
 ;/ Immediate input
 
-(defclass <immediate-input-mixin> (<sheet-with-event-queue-mixin>) () (declare (dylan-modifiers open abstract)))
+(defclass immediate-input-mixin (sheet-with-event-queue-mixin) ())
 
-(defmethod do-dispatch-event
-    ((sheet <immediate-input-mixin>) (event <event>)) (declare (dylan-results))
+(defmethod do-dispatch-event ((sheet immediate-input-mixin) (event event))
   (handle-event (event-handler sheet) event))
 
 
 ;/ Delegate input
 
-(defclass <delegate-input-mixin> (<abstract-sheet>) ((dylan-slot
-  sealed slot delegate-sheet-delegate = nil ,
-    :init-keyword :delegate)) (declare (dylan-modifiers open abstract)))
+(defclass delegate-input-mixin (abstract-sheet)
+  ((delegate :initform nil :initarg :delegate :accessor delegate-sheet-delegate)))
 
-(defmethod do-dispatch-event
-    ((sheet <delegate-input-mixin>) (event <event>)) (declare (dylan-results))
-  (let ((delegate (delegate-sheet-delegate sheet))))
-  (when delegate
-    (dispatch-event delegate event)))
+(defmethod do-dispatch-event ((sheet delegate-input-mixin) (event event))
+  (let ((delegate (delegate-sheet-delegate sheet)))
+    (when delegate (dispatch-event delegate event))))
 
 
 ;/ Null input
 
-(defclass <null-input-mixin> (<abstract-sheet>) () (declare (dylan-modifiers open abstract)))
+(defclass null-input-mixin (abstract-sheet) ())
 
-(defmethod do-dispatch-event
-    ((sheet <null-input-mixin>) (event <event>)) (declare (dylan-results))
-  nil)
+(defmethod do-dispatch-event ((sheet null-input-mixin) (event event)) nil)
 
 
 ;/ Default input behavior
 
-(defmethod do-dispatch-event
-    ((sheet <sheet>) (event <event>)) (declare (dylan-results))
-  (let ((parent (sheet-parent sheet))))
-  (when parent
-    (setf (funcall ; If this sheet doesn't handle events, maybe its parent does...
-    event-sheet event) parent)
-    (do-dispatch-event parent event)))
+(defmethod do-dispatch-event ((sheet abstract-sheet) (event event))
+  (if (or (sheet-handles-events-p sheet) (slot-value sheet 'event-queue))
+      (queue-event sheet event)
+      (let ((parent (sheet-parent sheet)))
+        (when parent
+          ; If this sheet doesn't handle events, maybe its parent does...
+          (setf (event-sheet event) parent)
+          (do-dispatch-event parent event)))))
 
 
 ;/ Repaint protocol
 
-(define-protocol <<repaint-handling-protocol>>
-  function (repaint-sheet
-    sheet :: <abstract-sheet> region :: <region> &key medium force?) (=>)
-  function (queue-repaint
-    sheet :: <abstract-sheet> region :: <region>) (=>)
-  function (do-queue-repaint
-    port :: <abstract-port> sheet :: <abstract-sheet> region :: <region>) (=>)
-  function (handle-repaint
-    sheet :: <abstract-sheet> medium :: <abstract-medium> region :: <region>) (=>)
+;; REPAINT-SHEET also has a two-argument backend protocol (port, sheet).
+;; Keep existing backend methods congruent; pass optional arguments here.
+(defgeneric repaint-sheet-region (sheet region &key medium force-p))
+(defgeneric repaint-children (sheet region &key medium force-p))
+(defgeneric queue-repaint (sheet region))
+(defgeneric do-queue-repaint (port sheet region))
   ; When this returns #f, it means that 'repaint-sheet' will never call
   ; 'handle-repaint' to paint this sheet
-  function (sheet-handles-repaint?
-    sheet :: <abstract-sheet>) (=> true? :: <boolean>)
-  function (do-with-atomic-redisplay
-    sheet :: <abstract-sheet> continuation :: <function>)
- (=> &rest values))
+(defgeneric sheet-handles-repaint-p (sheet))
+(defgeneric do-with-atomic-redisplay (sheet continuation))
 
 ; REGION is in the coordinate system of SHEET
-(defmethod repaint-sheet
-    ((sheet <sheet>) (region <region>) &key medium force?) (declare (dylan-results))
-  ; Don't try to repaint before the whole hierarchy is complete
-  (when (or (sheet-mapped? sheet) force?)
-    (unless (region-empty? region)
-      (when (sheet-handles-repaint? sheet)
-        (with-caret-hidden sheet
-          (let ((repaint-region (cond ((everywhere? region) (sheet-region sheet)) (t region)))))
-          (cond (medium
-            (let ((old-transform (medium-device-transform medium))))
-            (block
-              (setf (medium-device-transform medium) (sheet-device-transform sheet))
-              (handle-repaint sheet medium repaint-region)
-            (dylan-cleanup
-              (setf (medium-device-transform medium) old-transform))))
-          (t
-            (with-sheet-medium (equal medium sheet)
-              (handle-repaint sheet medium repaint-region))))))
-      (when (not (empty? (sheet-children sheet)))
-        (repaint-children sheet region :medium medium :force? force?)))))
+(defmethod repaint-sheet ((sheet sheet) (region region))
+  (repaint-sheet-region sheet region))
 
-(defmethod repaint-children
-    ((sheet <sheet>) (region <region>) &key medium force?) (declare (dylan-results))
-  (let ((_port (port sheet))))
-  (loop for child :: <basic-sheet> in sheet-children (sheet) do
-    (unless (port-handles-repaint? _port child)
-      (let ((transform (sheet-transform child))))
-      (let ((child-region (transform-region transform (sheet-region child)))))
-      (let ((intersecting-region (region-intersection region child-region))))
-      (unless (region-empty? intersecting-region)
-        (let ((exposed-region (untransform-region transform intersecting-region))))
-        (repaint-sheet child exposed-region
-                      :medium medium :force? force?)))))
+(defmethod repaint-sheet-region ((sheet sheet) (region region) &key medium force-p)
+  ; Don't try to repaint before the whole hierarchy is complete
+  (when (and (or (sheet-mapped-p sheet) force-p) (not (region-empty-p region)))
+    (when (sheet-handles-repaint-p sheet)
+      (with-caret-hidden (sheet)
+        (let ((damage (if (everywhere-p region) (sheet-region sheet) region)))
+          (if medium
+              (let ((old-transform (medium-device-transform medium)))
+                (unwind-protect
+                     (progn
+                       (setf (medium-device-transform medium) (sheet-device-transform sheet))
+                       (handle-repaint sheet medium damage))
+                  (setf (medium-device-transform medium) old-transform)))
+              (with-sheet-medium (medium sheet)
+                (handle-repaint sheet medium damage))))))
+    (when (plusp (length (sheet-children sheet)))
+      (repaint-children sheet region :medium medium :force-p force-p))))
+
+(defmethod repaint-children ((sheet sheet) (region region) &key medium force-p)
+  (let ((port (port sheet)))
+    (map nil (lambda (child)
+               (unless (and port (port-handles-repaint-p port child))
+                 (let* ((transform (sheet-transform child))
+                        (child-region (transform-region transform (sheet-region child)))
+                        (damage (region-intersection region child-region)))
+                   (unless (region-empty-p damage)
+                     (repaint-sheet-region child (untransform-region transform damage)
+                                           :medium medium :force-p force-p)))))
+         (sheet-children sheet))))
 
 ; When the region is a bounding box, we cons fewer intermediate regions
-(defmethod repaint-children
-    ((sheet <sheet>) (region <bounding-box>) &key medium force?) (declare (dylan-results))
-  (let ((_port (port sheet))))
-  (let ((intersecting-region (make <general-box> :left 0 :top 0 :right 0 :bottom 0))) (declare (dylan-type intersecting-region <general-box>)))
-  (multiple-value-bind (l1 t1 r1 b1) (box-edges region))
-  (loop for child :: <basic-sheet> in sheet-children (sheet) do
-    (unless (port-handles-repaint? _port child)
-      (let ((transform (sheet-transform child))))
-      (multiple-value-bind (cl ct cr cb) (box-edges (sheet-region child)))
-      (multiple-value-bind (l2 t2 r2 b2) (transform-box transform cl ct cr cb))
-      (multiple-value-bind (intersects? l3 t3 r3 b3) (ltrb-intersects-ltrb? l1 t1 r1 b1 l2 t2 r2 b2))
-      (cond (intersects?
-        (multiple-value-bind (l4 t4 r4 b4) (untransform-box transform l3 t3 r3 b3))
-        (set-box-edges intersecting-region l4 t4 r4 b4)
-        (repaint-sheet child intersecting-region
-                      :medium medium :force? force?))))))
+(defmethod repaint-children ((sheet sheet) (region bounding-box) &key medium force-p)
+  (let ((port (port sheet))
+        (damage (make-instance 'general-box :left 0 :top 0 :right 0 :bottom 0)))
+    (multiple-value-bind (l1 t1 r1 b1) (box-edges region)
+      (map nil (lambda (child)
+                 (unless (and port (port-handles-repaint-p port child))
+                   (multiple-value-bind (l2 t2 r2 b2) (sheet-edges child)
+                     (multiple-value-bind (hit l3 t3 r3 b3)
+                         (ltrb-intersects-ltrb-p l1 t1 r1 b1 l2 t2 r2 b2)
+                       (when hit
+                         (multiple-value-call #'set-box-edges damage
+                           (untransform-box (sheet-transform child) l3 t3 r3 b3))
+                         (repaint-sheet-region child damage :medium medium :force-p force-p))))))
+           (sheet-children sheet)))))
 
-(defmethod queue-repaint
-    ((sheet <sheet>) (region <region>)) (declare (dylan-results))
-  (let ((_port (port sheet))))
-  (when _port
-    (do-queue-repaint _port sheet region)))
+(defmethod queue-repaint ((sheet abstract-sheet) (region region))
+  (let ((port (port sheet))) (when port (do-queue-repaint port sheet region))))
 
-(defmethod handle-repaint
-    ((sheet <sheet>) (medium <medium>) (region <region>)) (declare (dylan-results))
-  (ignore region)
-  nil)
+(defmethod handle-repaint ((sheet abstract-sheet) (medium medium) (region region)) nil)
 
 
-(defclass <sheet-with-repainting-mixin> (<abstract-sheet>) () (declare (dylan-modifiers open abstract)))
+(defclass sheet-with-repainting-mixin (abstract-sheet) ())
 
-(defmethod sheet-handles-repaint?
-    ((sheet <sheet>)) (declare (dylan-results (true? <boolean>)))
-  nil)
-
-(defmethod sheet-handles-repaint?
-    ((sheet <sheet-with-repainting-mixin>)) (declare (dylan-results (true? <boolean>)))
-  t)
+(defmethod sheet-handles-repaint-p ((sheet abstract-sheet)) nil)
+(defmethod sheet-handles-repaint-p ((sheet sheet-with-repainting-mixin)) t)
 
 
 ;/ Standard repainting
 
-(defclass <standard-repainting-mixin> (<sheet-with-repainting-mixin>) () (declare (dylan-modifiers open abstract)))
+(defclass standard-repainting-mixin (sheet-with-repainting-mixin) ())
 
-(defmethod queue-repaint
-    ((sheet <standard-repainting-mixin>) (region <region>)) (declare (dylan-results))
-  (let ((_port (port sheet))))
-  (when _port
-    (do-queue-repaint _port sheet region)))
+(defmethod queue-repaint ((sheet standard-repainting-mixin) (region region))
+  (call-next-method))
 
 
 ;/ Immediate repainting
 
-(defclass <immediate-repainting-mixin> (<sheet-with-repainting-mixin>) () (declare (dylan-modifiers open abstract)))
+(defclass immediate-repainting-mixin (sheet-with-repainting-mixin) ())
 
-(defmethod queue-repaint
-    ((sheet <immediate-repainting-mixin>) (region <region>)) (declare (dylan-results))
+(defmethod queue-repaint ((sheet immediate-repainting-mixin) (region region))
   (repaint-sheet sheet region))
 
 
 ;/ Null repainting
 
-(defclass <null-repainting-mixin> (<abstract-sheet>) () (declare (dylan-modifiers open abstract)))
+(defclass null-repainting-mixin (abstract-sheet) ())
 
-(defmethod queue-repaint
-    ((sheet <null-repainting-mixin>) (region <region>)) (declare (dylan-results))
-  nil)
-
-(defmethod handle-repaint
-    ((sheet <null-repainting-mixin>) (medium <medium>) (region <region>)) (declare (dylan-results))
-  nil)
+(defmethod queue-repaint ((sheet null-repainting-mixin) (region region)) nil)
+(defmethod handle-repaint ((sheet null-repainting-mixin) (medium medium) (region region)) nil)
 
 
 ;/ Default repainting
 
 ; Default method just queues a DUIM repaint event
-(defmethod do-queue-repaint
-    ((_port <port>) (sheet <sheet>) (region <region>)) (declare (dylan-results))
+(defmethod do-queue-repaint ((port port) (sheet sheet) (region region))
   ;--- This could try to merge the new damage region with any previously
   ;--- queued repaint events
-  (multiple-value-bind (left top right bottom) (box-edges region))
-  (queue-event sheet (make <window-repaint-event>
-                          :sheet sheet
-                          :region (make-bounding-box left top right bottom))))
+  (queue-event sheet (make-instance 'window-repaint-event :sheet sheet
+                                    :region (multiple-value-call #'make-bounding-box
+                                              (box-edges region)))))
 
 
 ;/ "Atomic" redisplay
 
 ; Default method is a no-op
-(defmethod do-with-atomic-redisplay
-    ((sheet <basic-sheet>) (continuation <function>))
- (declare (dylan-results &rest values))
-  (continuation sheet))
+(defmethod do-with-atomic-redisplay ((sheet sheet) continuation)
+  (funcall continuation sheet))
 
 
 ;/ Crossing events
@@ -662,324 +564,325 @@
 ; This supports deep mirroring, that is, ports where there can be mirrors at
 ; any level of the sheet hierarchy.  There's a lot of seemingly unnecessary hair
 ; in this code because a sheet's region isn't always definitively correct...
-(defmethod generate-crossing-events
-    ((_port <basic-port>) (event <pointer-event>)) (declare (dylan-results (sheet (false-or <sheet>))))
-  (with-port-locked _port
-    (let ((mirrored-sheet (event-sheet event))))
-    (let ((top-sheet mirrored-sheet)))
+(defgeneric generate-crossing-events (port event))
+(defgeneric update-focus-for-enter-event (port sheet pointer))
+(defgeneric update-focus-for-exit-event (port sheet pointer))
+
+(defmethod generate-crossing-events ((port basic-port) (event pointer-event))
+  (with-port-locked (port)
+    (let* ((mirror (event-sheet event))
     ; X and Y are in "native" coordinates, that is, in the coordinates
     ; of the mirrored sheet
-    (let ((x (event-x event))))
-    (let ((y (event-y event))))
-    (let ((modifiers (event-modifier-state event))))
-    (let ((pointer (event-pointer event))))
-    (let ((mirrored-sheet-ancestors (progn
-          (let ((sheets (%ancestor-stack _port))) (declare (dylan-type sheets <stretchy-object-vector>)))
-          (setf (size sheets) 0)
+           (x (event-x event)) (y (event-y event))
+           (pointer (or (event-pointer event) (port-pointer port)))
+           (path (%ancestor-stack port)) (trace (%trace-stack port))
+           (exit-p (and (typep event 'pointer-exit-event)
+                        (not (eq (boundary-event-kind event) :inferior))))
+           (from-child-p (and (typep event 'pointer-enter-event)
+                              (eq (boundary-event-kind event) :inferior))))
+      (setf (fill-pointer path) 0)
           ;---*** Suspicious! Should maybe use 'sheet-device-parent'
-          (loop for sheet = sheet-parent (mirrored-sheet) then sheet-parent (sheet) ,
                ; Null test in case the event thread is running behind and
                ; the mouse moved off of all known sheets in the meanwhile
-               :until display? (sheet) | ~ sheet do
-            (add! sheets sheet)
-          finally
-            sheets)))))
-    (local (local-method generate-enter-event (sheet kind update?) (declare (dylan-results))
-            (when update?
-              (update-focus-for-enter-event _port sheet pointer))
-            (dispatch-event sheet (make <pointer-enter-event>
-                                       :sheet sheet
-                                       :x x :y y
-                                       :kind kind
-                                       :modifier-state modifiers
-                                       :pointer pointer)))
-          (local-method generate-exit-event (sheet kind update?) (declare (dylan-results))
-            (when update?
-              (update-focus-for-exit-event _port sheet pointer))
-            (dispatch-event sheet (make <pointer-exit-event>
-                                       :sheet sheet
-                                       :x x :y y
-                                       :kind kind
-                                       :modifier-state modifiers
-                                       :pointer pointer))))
+      (loop for sheet = mirror then (sheet-parent sheet)
+            while (and sheet (not (typep sheet 'display)))
+            do (vector-push-extend sheet path))
+      (when (zerop (length path)) (return-from generate-crossing-events nil))
+      (setf path (nreverse path))
+      (labels ((cross (class sheet kind update-p)
+                 (when update-p
+                   (if (eq class 'pointer-enter-event)
+                       (update-focus-for-enter-event port sheet pointer)
+                       (update-focus-for-exit-event port sheet pointer)))
+                 (dispatch-event sheet (make-instance class :sheet sheet :x x :y y :kind kind
+                                                      :modifier-state (event-modifier-state event)
+                                                      :pointer pointer))))
     ; Walk from the mirrored sheet up to the top level sheet,
     ; getting X and Y into the top level sheet's coordinate system
-    (unless (display? (sheet-parent mirrored-sheet))
-      (let ((new-x x)))
-      (let ((new-y y)))
-      (block return
-        (local (local-method transform-xy ((sheet <basic-sheet>)) (declare (dylan-results))
-                (when (display? (sheet-parent sheet))
-                  (setf x new-x)
-                  (setf y new-y)
-                  (setf top-sheet sheet)
-                  (return))
-                (multiple-value-bind (_new-x _new-y) (transform-position (sheet-transform sheet) new-x new-y))
-                (setf new-x _new-x)
-                (setf new-y _new-y)))
-        (transform-xy mirrored-sheet)
-        (loop for sheet in mirrored-sheet-ancestors do
-          (transform-xy sheet))))
-    (let ((trace-stack (%trace-stack _port))) (declare (dylan-type trace-stack <stretchy-object-vector>)))
-    (let ((exited-sheet? (and (instance? event <pointer-exit-event>)
-        (not (eq (boundary-event-kind event) :|inferior|))))))
-    (let ((entered-from-child? (and (instance? event <pointer-enter-event>)
-        (eq (boundary-event-kind event) :|inferior|)))))
-    (let ((exited-top-level-sheet? (and exited-sheet? (eq top-sheet mirrored-sheet)))))
-    (when (or (not exited-sheet?) exited-top-level-sheet?)
+        (loop for i downfrom (1- (length path)) above 0
+              do (setf (values x y) (transform-position (sheet-transform (aref path i)) x y)))
+        (let* ((top (aref path 0))
+               (inside (and (not exit-p) (region-contains-position-p (sheet-region top) x y))))
+          ;; A child mirror exit is followed by its parent's enter notification.
+          (unless (and exit-p (not (eq top mirror)))
+            (unless inside (setf (fill-pointer path) 0))
+            (when inside
+              (setf (values x y) (values (event-x event) (event-y event)))
+              (unless from-child-p
+                (loop for sheet = mirror then child
+                      for child = (child-containing-position sheet x y)
+                      while child
+                      do (vector-push-extend child path)
+                         ; transform to child coordinate space
+                         (setf (values x y) (untransform-position (sheet-transform child) x y)))))
+            ;; Comparing the complete old and new paths handles siblings as well
+            ;; as deep mirrors; every removed edge has a matching inferior enter.
+            (let ((m (mismatch trace path :test #'eq)))
+              (when m
       ; Pop up the stack of sheets
-      (unless (empty? trace-stack)
-        (let ((m (cond ((and (not exited-top-level-sheet?) (eq (aref trace-stack 0) top-sheet))
-              (let ((new-x x)))
-              (let ((new-y y)))
-              (let ((mirrored-sheet-in-trace (position trace-stack mirrored-sheet))))
-              (let ((sheet nil)))
-              (when (and mirrored-sheet-in-trace (> mirrored-sheet-in-trace 1))
-                (without-bounds-checks
-                  (loop for i :: <integer> = 1 then i + 1 ,
-                       :until i > mirrored-sheet-in-trace do
-                    (multiple-value-bind (_new-x _new-y) (untransform-position (sheet-transform (aref trace-stack i)) new-x new-y))
-                    (setf new-x _new-x)
-                    (setf new-y _new-y))))
-              (block return
-                (without-bounds-checks
-                  (loop for i :: <integer>
-                         = if (mirrored-sheet-in-trace) mirrored-sheet-in-trace + 1 else 0 end
-                         then i + 1 ,
-                       :until i >= size (trace-stack) do
-                    (setf sheet (aref trace-stack i))
-                    (unless (zero? i)
-                      (multiple-value-bind (_new-x _new-y) (untransform-position (sheet-transform sheet) new-x new-y))
-                      (setf new-x _new-x)
-                      (setf new-y _new-y))
-                    (when (or (or (and (not mirrored-sheet-in-trace)
-                           (not (member? sheet mirrored-sheet-ancestors)))
-                          (not (sheet-mapped? sheet)))
-                          (not (region-contains-position? (sheet-region sheet) new-x new-y)))
-                      (return i))
-                  finally
-                    (size trace-stack)))))
-            (t
-              0)))) (declare (dylan-type m <integer>)))
-        (without-bounds-checks
-          (let ((n (- (size trace-stack) 1))) (declare (dylan-type n <integer>)))
-          (loop for i :: <integer> = n then i - 1 , :until i < m do
-            (generate-exit-event (aref trace-stack i) :|ancestor| (equal i n))
-            (unless (zero? i)
-              (generate-enter-event (aref trace-stack (- i 1)) :|inferior| (equal i m)))))
-        (setf (size trace-stack) m)))
-    (when (and (and (not exited-sheet?)
-          (not entered-from-child?))
-          (region-contains-position? (sheet-region top-sheet) x y))
+                (loop for i downfrom (1- (length trace)) to m
+                      for first-p = t then nil
+                      do (cross 'pointer-exit-event (aref trace i) :ancestor first-p)
+                         (unless (zerop i)
+                           (cross 'pointer-enter-event (aref trace (1- i)) :inferior (= i m))))
+                (setf (fill-pointer trace) m)
       ; If it's empty initialize it with the top level sheet
-      (when (empty? trace-stack)
-        (add! trace-stack top-sheet)
-        (generate-enter-event top-sheet :|ancestor| t))
+                (when (and (zerop m) (plusp (length path)))
+                  (vector-push-extend top trace)
+                  (cross 'pointer-enter-event top :ancestor t))
       ; Now add all sheets between the last sheet on the trace
       ; and the mirrored sheet
-      (unless (position trace-stack mirrored-sheet)
-        (let ((last-sheet (aref trace-stack (- (size trace-stack) 1)))))
-        (let ((sheets (list))))
-        (let ((n 0)) (declare (dylan-type n <integer>)))
-        (loop for sheet = mirrored-sheet then sheet-parent (sheet) ,
-             :until sheet == last-sheet
-                    | when (display? (sheet))
-                        sheets := #() dylan:semicolon
-                        t
-                      end do
-          (push! sheets sheet)
-          (inc! n))
-        (loop for sheet in sheets ,
-             i :: <integer> from 0 ,
-             first? = t then nil do
-          (generate-exit-event (aref trace-stack (- (size trace-stack) 1)) :|inferior| first?)
-          (generate-enter-event sheet :|ancestor| (equal i n))
-          (add! trace-stack sheet)))
       ; We have to get the sheets into the correct coordinate space
-      (without-bounds-checks
-        (loop for i :: <integer> from 1 below size (trace-stack) do
-          (multiple-value-bind (_x _y) (untransform-position (sheet-transform (aref trace-stack i)) x y))
-          (setf x _x)
-          (setf y _y)))
       ; Finally add progeny of the mirrored sheet
-      (let ((new-x x)))
-      (let ((new-y y)))
-      (let ((sheet (aref trace-stack (- (size trace-stack) 1)))))
-      (let ((child nil)))
-      (block return
-        (loop while t do
-          (when (empty? (sheet-children sheet))
-            (return nil))
-          (setf child (child-containing-position sheet new-x new-y))
-          (unless child
-            (return nil))
-          (generate-exit-event sheet :|inferior| t)
-          (generate-enter-event child :|ancestor| t)
-          (multiple-value-bind (_new-x _new-y) (untransform-position (sheet-transform child) new-x new-y))
-          (setf new-x _new-x)
-          (setf new-y _new-y)
-          (setf sheet child)
-          (add! trace-stack child))))
-    (and ; Return the top sheet on the trace stack
-    (not (empty? trace-stack)) (aref trace-stack (- (size trace-stack) 1)))))
+                (loop for i from (length trace) below (length path)
+                      do (cross 'pointer-exit-event (aref trace (1- i)) :inferior t)
+                         (cross 'pointer-enter-event (aref path i) :ancestor t)
+                         (vector-push-extend (aref path i) trace))))))
+        ; Return the top sheet on the trace stack
+        (when (plusp (length trace)) (aref trace (1- (length trace))))))))
 
 
 ;/ Event distribution
 
+; Original Dylan implementation note:
 ; This and the other methods here could be on <port>, but we keep them
 ; on <basic-port> so that we can get fast slot access
-(defmethod distribute-event
-    ((_port <basic-port>) (event <event>)) (declare (dylan-results))
-  (unless (instance? event <pointer-motion-event>)
-    (duim-debug-message "Distributing event %= for %=" event (event-client event)))
-  (do-distribute-event _port event))
+(defmethod distribute-event ((port port) (event event))
+  (unless (typep event 'pointer-motion-event)
+    (duim-debug-message "Distributing event ~S for ~S" event (event-client event)))
+  (do-distribute-event port event))
 
-(defmethod distribute-event ((_port (eql nil)) (event <event>)) (declare (dylan-results))
-  (warn "Trying to distribute event %= for a null port" event))
+(defmethod distribute-event ((port null) (event event))
+  (warn "Trying to distribute event ~S for a null port" event))
 
-(defmethod do-distribute-event
-    ((_port <basic-port>) (event <event>)) (declare (dylan-results))
-  (funcall ; Catch all for most events, including <sheet-event> and <frame-event>
-  dispatch-event (event-client event) event))
+(defmethod do-distribute-event ((port port) (event event))
+  ; Catch all for most events, including <sheet-event> and <frame-event>
+  (dispatch-event (event-client event) event))
 
-(defmethod do-distribute-event
-    ((_port <basic-port>) (event <keyboard-event>)) (declare (dylan-results))
+(defmethod do-distribute-event ((port basic-port) (event keyboard-event))
   ; Keyboard events go to the sheet with the input focus
-  (let ((sheet (event-sheet event))))
-  (let ((focus (sheet-input-focus (or (port-input-focus _port) sheet)))))
-  (setf (event-sheet event) focus)
-  (dispatch-event focus event))
+  (let ((focus (sheet-input-focus (or (port-input-focus port) (event-sheet event)))))
+    (setf (event-sheet event) focus)
+    (dispatch-event focus event)))
 
-(defmethod do-distribute-event
-    ((_port <basic-port>) (event <pointer-event>)) (declare (dylan-results))
+(defmethod do-distribute-event ((port basic-port) (event pointer-event))
   ; First generate all the correct enter/exit events, and get
   ; the trace stack updated
-  (let ((pointer (event-pointer event))))
-  (let ((grabbed? (pointer-grabbed? pointer))))
-  (let ((sheet (or grabbed? (generate-crossing-events _port event)))))
+  (let* ((pointer (or (event-pointer event) (port-pointer port)))
+         (sheet (or (pointer-grabbed-p pointer) (generate-crossing-events port event))))
   ; Now dispatch this event to the topmost sheet.
   ; X and Y are in "native" coordinates, that is, in the coordinates
   ; of the mirrored sheet
   ;--- This is not quite right.  We need to transform the coordinates better.
   ;--- Also it should probably override the sheet in the trace-stack.
-  (when (and sheet (sheet-mapped? sheet))
-    (let ((x (event-x event))))
-    (let ((y (event-y event))))
-    (let ((modifiers (event-modifier-state event))))
-    (multiple-value-bind (tx ty) (untransform-position (sheet-device-transform sheet) x y))
-    (setf (%x-position ; Update the pointer object the primitive way
-    pointer) tx)
-    (setf (%y-position pointer) ty)
-    (setf (%position-changed? pointer) t)
-    (dylan-select event by instance?
-      <pointer-enter-event> =>
-        (update-focus-for-enter-event _port sheet pointer)
-      <pointer-exit-event> =>
-        (update-focus-for-exit-event _port sheet pointer)
-      <pointer-drag-event> =>
-        (dispatch-event sheet (make <pointer-drag-event>
-                                   :sheet sheet
-                                   :x tx :y ty
-                                   :modifier-state modifiers
-                                   :button (event-button event)
-                                   :pointer pointer))
-      <pointer-motion-event> =>
-        (dispatch-event sheet (make <pointer-motion-event>
-                                   :sheet sheet
-                                   :x tx :y ty
-                                   :modifier-state modifiers
-                                   :pointer pointer))
-      <pointer-button-event> =>
-        (let ((event-class (object-class event))))
-        (let ((new-focus sheet)))
-        (let ((old-focus (port-input-focus _port))))
-        (when (and (and (and (not (eq new-focus old-focus))
-              (eq event-class <button-press-event>))
-              (eq (port-focus-policy _port) :|click-to-select|))
-              (sheet-handles-keyboard? new-focus))
-          (setf (port-input-focus _port) new-focus))
-        (when (and (%double-click-interval _port)
-              (eq event-class <button-press-event>))
+    (when (and sheet (sheet-mapped-p sheet))
+      (multiple-value-bind (tx ty) (event-position-in-sheet event sheet)
+        ; Update the pointer object the primitive way
+        (set-pointer-position pointer tx ty)
+        (typecase event
+          (pointer-enter-event (update-focus-for-enter-event port sheet pointer))
+          (pointer-exit-event (update-focus-for-exit-event port sheet pointer))
+          ((or pointer-motion-event pointer-button-event)
+           (let ((class (class-name (class-of event))))
+             (when (eq class 'button-press-event)
+               (when (and (not (eq sheet (port-input-focus port)))
+                          (eq (port-focus-policy port) :click-to-select)
+                          (sheet-handles-keyboard-p sheet))
+                 (setf (port-input-focus port) sheet))
+               (when (%double-click-interval port)
           ; If the port is supposed to be generating double click
           ; events itself, this is where it happens
-          (let ((last-time (%last-button-press-time _port))))
-          (let ((time (get-internal-real-time))))
-          (cond ((< time (+ last-time (%double-click-interval _port)))
-            (setf event-class <double-click-event>)
-            (setf (%last-button-press-time _port) 0))
-          (t
-            (setf (%last-button-press-time _port) time))))
-        (dispatch-event sheet (make event-class
-                                   :sheet sheet
-                                   :x tx :y ty
-                                   :modifier-state modifiers
-                                   :button (event-button event)
-                                   :pointer pointer))
-      otherwise => nil)))
+                 (let ((last (%last-button-press-time port)) (now (get-internal-real-time)))
+                   (if (and (plusp last) (< now (+ last (%double-click-interval port))))
+                       (setf class 'double-click-event (%last-button-press-time port) 0)
+                       (setf (%last-button-press-time port) now)))))
+             (dispatch-event sheet (make-instance class :sheet sheet :x tx :y ty
+                                                  :modifier-state (event-modifier-state event)
+                                                  :button (event-button event) :pointer pointer)))))))))
 
-(defmethod update-focus-for-enter-event
-    ((_port <basic-port>) (sheet <sheet>) (pointer <pointer>))
-  (let ((new-focus sheet)))
-  (let ((old-focus (port-input-focus _port))))
-  (when (and (and (not (eq new-focus old-focus))
-        (eq (port-focus-policy _port) :|sheet-under-pointer|))
-        (sheet-handles-keyboard? new-focus))
-    (setf (port-input-focus _port) new-focus))
+(defmethod update-focus-for-enter-event ((port basic-port) (sheet sheet) (pointer pointer))
+  (when (and (not (eq sheet (port-input-focus port)))
+             (eq (port-focus-policy port) :sheet-under-pointer)
+             (sheet-handles-keyboard-p sheet))
+    (setf (port-input-focus port) sheet))
   (unless (eq sheet (pointer-sheet pointer))
-    (setf (funcall ; Change the cursor if we moved to a new sheet
-    pointer-sheet pointer) sheet)
+    ; Change the cursor if we moved to a new sheet
+    (setf (pointer-sheet pointer) sheet)
     (update-pointer-cursor pointer)))
 
-(defmethod update-focus-for-exit-event
-    ((_port <basic-port>) (sheet <sheet>) (pointer <pointer>))
-  (let ((old-focus (port-input-focus _port))))
-  (when (and old-focus
-        (eq (port-focus-policy _port) :|sheet-under-pointer|))
-    (setf (port-input-focus _port) nil))
+(defmethod update-focus-for-exit-event ((port basic-port) (sheet sheet) (pointer pointer))
+  (when (and (port-input-focus port) (eq (port-focus-policy port) :sheet-under-pointer))
+    (setf (port-input-focus port) nil))
   (setf (pointer-sheet pointer) nil))
 
 
 ;/ Function events
 
-(defclass <function-event> (<frame-event>) ((dylan-slot
-  sealed constant slot event-function :: <function> ,
-    :required-init-keyword :function)) (declare (dylan-modifiers sealed)))
+(defclass function-event (frame-event)
+  ((function :reader event-function :initarg :function :initform (error "Missing :function"))))
 
-(define-domain make sealed singleton (<function-event>))
-(define-domain initialize sealed <function-event>)
-
-(defmethod handle-event
-    ((handler <event-handler>) (event <function-event>)) (declare (dylan-results))
+(defmethod handle-event ((handler event-handler) (event function-event))
   (funcall (event-function event)))
 
-(defmethod distribute-function-event
-    ((sheet <sheet>) (function <function>)) (declare (dylan-results))
-  (let ((_port (port sheet))))
-  (when _port
-    (distribute-event _port (make <function-event>
-                                 :frame (sheet-frame sheet)
-                                 :function function))
-    (let ((top-sheet (top-level-sheet sheet))))
-    (when top-sheet
-      (generate-trigger-event _port top-sheet))))
+(defgeneric distribute-function-event (client function))
 
-(defmethod distribute-function-event
-    ((frame <frame>) (function <function>)) (declare (dylan-results))
-  (let ((_port (port frame))))
-  (when _port
-    (distribute-event _port (make <function-event>
-                                 :frame frame
-                                 :function function))
-    (let ((top-sheet (top-level-sheet frame))))
-    (when top-sheet
-      (generate-trigger-event _port top-sheet))))
+(defmethod distribute-function-event ((sheet sheet) function)
+  (let ((port (port sheet)))
+    (when port
+      (distribute-event port (make-instance 'function-event :frame (sheet-frame sheet)
+                                            :function function))
+      (let ((top (top-level-sheet sheet))) (when top (generate-trigger-event port top))))))
+
+;; The BASIC-FRAME method is defined with the frame event protocol.
 
 ; Unattached Dylan comments
-        ; transform to child coordinate space
-                      
-        ; transform to child coordinate space
-                        
-        ; transform to child coordinate space
-            
-        ; transform to child coordinate space
-            
+;; Reconcile a native event with a target on either side of a pointer grab.
+(defun event-position-in-sheet (event target)
+  (let ((source (event-sheet event)) (x (event-x event)) (y (event-y event)))
+    (cond ((eq source target) (values x y))
+          ((sheet-ancestor-p target source)
+           ; transform to child coordinate space
+           (untransform-position (sheet-delta-transform target source) x y))
+          (t
+           ; transform to child coordinate space
+           ;; Cross-branch capture uses the window as the common coordinate system.
+           (multiple-value-bind (wx wy) (sheet-to-window source x y)
+             ; transform to child coordinate space
+             (window-to-sheet target wx wy))))))
+
+;/ Portable frame dispatch
+
+(defun focus-targets (sheet)
+  (if (and (sheet-handles-keyboard-p sheet) (sheet-tab-stop-p sheet))
+      (list sheet)
+      (mapcan #'focus-targets (coerce (layout-visible-children sheet) 'list))))
+
+(defun check-target (frame sheet)
+  (when (and sheet (not (eq frame (sheet-frame sheet))))
+    (error "Sheet ~S does not belong to ~S." sheet frame)))
+
+(defun deliver-frame-focus-event (sheet event-type)
+  (let ((event (make-instance event-type :sheet sheet)))
+    (if (sheet-event-queue sheet)
+        (dispatch-event sheet event)
+        (handle-event (event-handler sheet) event))))
+
+;; The full frame focus transition, including FRAME-INPUT-FOCUS-CHANGED-EVENT,
+;; is implemented in frames.lisp.
+
+(defun move-focus (frame &key backwards)
+  (let* ((targets (focus-targets (top-level-sheet frame)))
+         (order (if backwards (reverse targets) targets))
+         (current (member (frame-input-focus frame) order)))
+    (setf (frame-input-focus frame) (or (second current) (first order)))))
+
+(defun capture-pointer (sheet)
+  (let ((frame (or (sheet-frame sheet) (error "Cannot capture on an unattached sheet."))))
+    (setf (pointer-capture frame) sheet)))
+
+(defun release-pointer (sheet)
+  (let ((frame (sheet-frame sheet)))
+    (when (and frame (eq sheet (pointer-capture frame)))
+      (setf (pointer-capture frame) nil))))
+
+(defun sheet-at-position (sheet window-x window-y)
+  (multiple-value-bind (left top width height) (sheet-bounds sheet)
+    (when (and (<= left window-x) (< window-x (+ left width))
+               (<= top window-y) (< window-y (+ top height)))
+      (or (some (lambda (child) (sheet-at-position child window-x window-y))
+                (reverse (layout-visible-children sheet)))
+          sheet))))
+
+(defun bubble-frame-event (frame target event)
+  (or (loop for client = target then (sheet-parent client) while client
+            thereis (handle-event (event-handler client) event))
+      (handle-event (event-handler frame) event)))
+
+;; Native simple frames are not grafted onto a DUIM display. Hit-test their
+;; portable layout, but honor the target sheet's input protocol and queue.
+(defun deliver-frame-device-event (frame target event)
+  (setf (event-sheet event) target)
+  (cond ((typep target '(or standard-input-mixin immediate-input-mixin
+                           delegate-input-mixin null-input-mixin))
+         ;; Preserve synchronous frame bubbling for standard input without a
+         ;; queue; the other mixins explicitly select their own dispatch policy.
+         (if (and (typep target 'standard-input-mixin)
+                  (not (sheet-event-queue target)))
+             (bubble-frame-event frame target event)
+             (dispatch-event target event)))
+        ((sheet-event-queue target) (queue-event target event))
+        (t (bubble-frame-event frame target event))))
+
+(defun distribute-frame-keyboard-event (frame event)
+  (let* ((root (or (frame-layout frame) (top-level-sheet frame)))
+         (target (or (sheet-input-focus (or (frame-input-focus frame) root)) root)))
+    (deliver-frame-device-event frame target event)))
+
+(defun distribute-frame-pointer-event (port frame event frame-live-p)
+  (let* ((pointer (or (event-pointer event) (port-pointer port)))
+         (source (event-sheet event))
+         (root (top-level-sheet frame))
+         (old (pointer-sheet pointer))
+         (grab (pointer-grabbed-p pointer))
+         (capture (pointer-capture frame)))
+    (multiple-value-bind (wx wy) (sheet-to-window source (event-x event) (event-y event))
+      (let* ((physical (unless (and (typep event 'pointer-exit-event)
+                                    (eq :ancestor (boundary-event-kind event)))
+                         (sheet-at-position root wx wy)))
+             (target (or grab capture physical)))
+        (labels ((live-frame (sheet)
+                   (let ((owner (and sheet (sheet-frame sheet))))
+                     (and owner (eq port (frame-port owner))
+                          (funcall frame-live-p owner) owner)))
+                 (deliver (sheet event)
+                   (let ((owner (live-frame sheet)))
+                     (when owner
+                       (setf (values (slot-value event 'x) (slot-value event 'y))
+                             (window-to-sheet sheet wx wy))
+                       (deliver-frame-device-event owner sheet event))))
+                 (cross (sheet class kind)
+                   (deliver sheet (make-instance class :pointer pointer :kind kind
+                                                      :modifier-state (event-modifier-state event))))
+                 (track (sheet)
+                   (when sheet
+                     (multiple-value-call #'set-pointer-position pointer (window-to-sheet sheet wx wy)))
+                   (unless (eq sheet (pointer-sheet pointer))
+                     (setf (pointer-sheet pointer) sheet)
+                     (update-pointer-cursor pointer))))
+          (unless (or grab capture (eq old physical))
+            (when old
+              (let ((owner (live-frame old)))
+                (when (and owner (eq :sheet-under-pointer (port-focus-policy port))
+                           (eq old (frame-input-focus owner)))
+                  (setf (frame-input-focus owner) nil)))
+              (cross old 'pointer-exit-event
+                     (if (and physical (sheet-ancestor-p physical old)) :inferior :ancestor)))
+            ;; Exit and focus handlers may remove or hide the incoming sheet.
+            (unless (and (eq frame (live-frame physical))
+                         (eq physical (sheet-at-position root wx wy)))
+              (setf physical nil target nil))
+            (track physical)
+            (when physical
+              (when (and (eq :sheet-under-pointer (port-focus-policy port))
+                         (sheet-handles-keyboard-p physical))
+                (setf (frame-input-focus frame) physical))
+              (when (eq physical (sheet-at-position root wx wy))
+                (cross physical 'pointer-enter-event
+                       (if (and old (sheet-ancestor-p old physical)) :inferior :ancestor)))))
+          (cond ((and (live-frame target)
+                      (or grab capture (eq target (sheet-at-position root wx wy))))
+                 (track target)
+                 (unless (typep event 'pointer-boundary-event)
+                   (when (and (typep event 'button-press-event)
+                              (eq :click-to-select (port-focus-policy port))
+                              (sheet-handles-keyboard-p target))
+                     (setf (frame-input-focus (sheet-frame target)) target))
+                   (when (or grab capture (eq target (sheet-at-position root wx wy)))
+                     (deliver target event))
+                   (when (and (eq (pointer-sheet pointer) target)
+                              (not (live-frame target)))
+                     (track nil))))
+                ((eq (pointer-sheet pointer) target) (track nil))))))))
+
+;; Frame dispatch and command/default-button keyboard handling live in
+;; frames.lisp, after the frame event classes and command tables are available.

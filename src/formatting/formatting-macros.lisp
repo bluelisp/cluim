@@ -5,64 +5,39 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-macro formatting-table
-  (dylan-brace (formatting-table ? (equal record:variable ?) sheet:variable &rest ? options:expression
-      ? : body))
-    => (dylan-brace (progn
-           (let ((formatting-table-body (lambda (? record) ? body))))
-           (do-formatting-table ? sheet formatting-table-body ? options)))
-  (dylan-brace (formatting-table ? sheet:variable &rest ? options:expression
-      ? : body))
-    => (dylan-brace (progn
-           (let ((formatting-table-body (lambda (_record) (ignore _record) ? body))))
-           (do-formatting-table ? sheet formatting-table-body ? options))))
 
-(define-macro formatting-row
-  (dylan-brace (formatting-row ? (equal record:variable ?) sheet:variable &rest ? options:expression
-      ? : body))
-    => (dylan-brace (progn
-           (let ((formatting-row-body (lambda (? record) ? body))))
-           (do-formatting-row ? sheet formatting-row-body ? options)))
-  (dylan-brace (formatting-row ? sheet:variable &rest ? options:expression
-      ? : body))
-    => (dylan-brace (progn
-           (let ((formatting-row-body (lambda (_record) (ignore _record) ? body))))
-           (do-formatting-row ? sheet formatting-row-body ? options))))
+(in-package #:cluim)
 
-(define-macro formatting-column
-  (dylan-brace (formatting-column ? (equal record:variable ?) sheet:variable &rest ? options:expression
-      ? : body))
-    => (dylan-brace (progn
-           (let ((formatting-column-body (lambda (? record) ? body))))
-           (do-formatting-column ? sheet formatting-column-body ? options)))
-  (dylan-brace (formatting-column ? sheet:variable &rest ? options:expression
-      ? : body))
-    => (dylan-brace (progn
-           (let ((formatting-column-body (lambda (_record) (ignore _record) ? body))))
-           (do-formatting-column ? sheet formatting-column-body ? options))))
+(export '(with-formatting-table formatting-row formatting-column formatting-cell formatting-items))
 
-(define-macro formatting-cell
-  (dylan-brace (formatting-cell ? (equal record:variable ?) sheet:variable &rest ? options:expression
-      ? : body))
-    => (dylan-brace (progn
-           (let ((formatting-cell-body (lambda (? record) ? body))))
-           (do-formatting-cell ? sheet formatting-cell-body ? options)))
-  (dylan-brace (formatting-cell ? sheet:variable &rest ? options:expression
-      ? : body))
-    => (dylan-brace (progn
-           (let ((formatting-cell-body (lambda (_record) (ignore _record) ? body))))
-           (do-formatting-cell ? sheet formatting-cell-body ? options))))
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun expand-formatting-body (operator do-operator specification body)
+    (let* ((record-or-sheet (first specification))
+           (sheet-or-option (second specification))
+           (options (cddr specification))
+           (no-record (or (null sheet-or-option) (keywordp sheet-or-option)))
+           (sheet (if no-record record-or-sheet sheet-or-option))
+           (options (if (and no-record sheet-or-option)
+                        (cons sheet-or-option options)
+                        options))
+           (record (if no-record (gensym (symbol-name operator)) record-or-sheet)))
+      `(,do-operator ,sheet
+                     (lambda (,record)
+                       ,@(when no-record `((declare (ignore ,record))))
+                       ,@body)
+                     ,@options :body-record t))))
 
+(defmacro formatting-row (specification &body body)
+  (expand-formatting-body 'formatting-row 'do-formatting-row specification body))
 
-(define-macro formatting-items
-  (dylan-brace (formatting-items ? (equal record:variable ?) sheet:variable &rest ? options:expression
-      ? : body))
-    => (dylan-brace (progn
-           (let ((formatting-items-body (lambda (? record) ? body))))
-           (do-formatting-items ? sheet formatting-items-body ? options)))
-  (dylan-brace (formatting-items ? sheet:variable &rest ? options:expression
-      ? : body))
-    => (dylan-brace (progn
-           (let ((formatting-items-body (lambda (_record) (ignore _record) ? body))))
-           (do-formatting-items ? sheet formatting-items-body ? options))))
+(defmacro formatting-column (specification &body body)
+  (expand-formatting-body 'formatting-column 'do-formatting-column specification body))
 
+(defmacro formatting-cell (specification &body body)
+  (expand-formatting-body 'formatting-cell 'do-formatting-cell specification body))
+
+(defmacro formatting-items (specification &body body)
+  (expand-formatting-body 'formatting-items 'do-formatting-items specification body))
+
+(defmacro with-formatting-table (specification &body body)
+  (expand-formatting-body 'with-formatting-table 'do-formatting-table specification body))

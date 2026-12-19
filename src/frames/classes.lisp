@@ -7,4 +7,13 @@
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
 ;/ Command table protocol class
 
-(define-protocol-class command-table <object>)
+(in-package #:cluim)
+
+(export '(command-table command-table-p))
+
+;; The instantiable COMMAND-TABLE in command-tables.lisp is also the CLOS
+;; protocol class. Declare the readers here without redefining that class.
+(defgeneric command-table-name (table))
+(defgeneric command-table-inherit-from (table))
+(defgeneric command-table-commands (table))
+(defgeneric command-table-menu (table))

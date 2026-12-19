@@ -5,124 +5,122 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+(in-package #:cluim)
+
 ;/ Pens
 
-(defconstant <pen-unit> (one-of :|normal| :|point| :|device|))
+(deftype pen-unit () '(member :normal :point :device))
 
-(defconstant <pen-joint-shape> (one-of :|miter| :|bevel| :|round| :|none|))
+(deftype pen-joint-shape () '(member :miter :bevel :round :none))
 
-(defconstant <pen-cap-shape> (one-of :|butt| :|square| :|round| :|no-end-point|))
+(deftype pen-cap-shape () '(member :butt :square :round :no-end-point))
 
-(define-protocol <<pen-protocol>>
-  getter (pen-width
-    pen :: <pen>) (=> width :: <integer>)
-  getter (pen-units
-    pen :: <pen>) (=> units :: <pen-unit>)
-  getter (pen-dashes
-    pen :: <pen>) (=> dashes :: (type-union <boolean> <sequence>))
-  getter (pen-joint-shape
-    pen :: <pen>) (=> joint-shape :: <pen-joint-shape>)
-  getter (pen-cap-shape
-    pen :: <pen>) (=> cap-shape :: <pen-cap-shape>))
+(defgeneric pen-width (pen))
+(defgeneric pen-units (pen))
+(defgeneric pen-dashes (pen))
+(defgeneric pen-joint-shape (pen))
+(defgeneric pen-cap-shape (pen))
 
 
 ;--- Do we need to scale the pen width by the medium transform?
-(defclass <standard-pen> (<pen>) ((dylan-slot
-  sealed constant slot pen-width :: <integer> = 1 ,
-    :init-keyword :width) (dylan-slot
-  sealed constant slot pen-units :: <pen-unit> = :|normal| ,
-    :init-keyword :units) (dylan-slot
-  sealed constant slot pen-dashes :: type-union (<boolean> , <sequence>) = nil ,
-    :init-keyword :dashes) (dylan-slot
-  sealed constant slot pen-joint-shape :: <pen-joint-shape> = :|miter| ,
-    :init-keyword :joint-shape) (dylan-slot
-  sealed constant slot pen-cap-shape :: <pen-cap-shape> = :|butt| ,
-    :init-keyword :cap-shape)) (declare (dylan-modifiers sealed)))
+(defclass standard-pen (pen)
+  ((pen-width :reader pen-width :initform 1
+    :initarg :width)
+   (pen-units :reader pen-units :initform :normal
+    :initarg :units)
+   (pen-dashes :reader pen-dashes :initform nil
+    :initarg :dashes)
+   (pen-joint-shape :reader pen-joint-shape :initform :miter
+    :initarg :joint-shape)
+   (pen-cap-shape :reader pen-cap-shape :initform :butt
+    :initarg :cap-shape)))
 
-(define-domain make sealed singleton (<standard-pen>))
-(define-domain initialize sealed <standard-pen>)
-
-(defmethod =
-    ((pen1 <standard-pen>) (pen2 <standard-pen>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (true? <boolean>)))
+(defun pen-equal
+    (pen1 pen2)
   (or (eq pen1 pen2)
-  (progn
-      (and (and (and (and (equal (pen-width pen1) (pen-width pen2))
-      (eq (pen-units pen1) (pen-units pen2)))
-      (eq (pen-dashes pen1) (pen-dashes pen2)))
-      (eq (pen-joint-shape pen1) (pen-joint-shape pen2)))
-      (eq (pen-cap-shape pen1) (pen-cap-shape pen2))))))
+      (and (= (pen-width pen1) (pen-width pen2))
+           (eq (pen-units pen1) (pen-units pen2))
+           (equalp (pen-dashes pen1) (pen-dashes pen2))
+           (eq (pen-joint-shape pen1) (pen-joint-shape pen2))
+           (eq (pen-cap-shape pen1) (pen-cap-shape pen2)))))
 
 
 ; Windows-like "stock" pens
-(defconstant $solid-pen (make <standard-pen> :width 1 :dashes nil) (declare (dylan-type $solid-pen <standard-pen>)))
-(defconstant $dashed-pen (make <standard-pen> :width 1 :dashes t) (declare (dylan-type $dashed-pen <standard-pen>)))
-(defconstant $dotted-pen (make <standard-pen> :width 1 :dashes (vector 1 1)) (declare (dylan-type $dotted-pen <standard-pen>)))
-(defconstant $dash-dot-pen (make <standard-pen> :width 1 :dashes (vector 4 1 1 1)) (declare (dylan-type $dash-dot-pen <standard-pen>)))
-(defconstant $dash-dot-dot-pen (make <standard-pen> :width 1 :dashes (vector 4 1 1 1 1 1)) (declare (dylan-type $dash-dot-dot-pen <standard-pen>)))
+(defparameter +solid-pen+ (make-instance 'standard-pen :width 1 :dashes nil))
+(defparameter +dashed-pen+ (make-instance 'standard-pen :width 1 :dashes t))
+(defparameter +dotted-pen+ (make-instance 'standard-pen :width 1 :dashes '(1 1)))
+(defparameter +dash-dot-pen+ (make-instance 'standard-pen :width 1 :dashes (vector 4 1 1 1)))
+(defparameter +dash-dot-dot-pen+ (make-instance 'standard-pen :width 1 :dashes (vector 4 1 1 1 1 1)))
 
-(defconstant $solid-pens (vector (make <standard-pen> :width 0 :dashes nil)
-             $solid-pen                (funcall ; width: 1, dashes: #f
-             make <standard-pen> :width 2 :dashes nil)
-             (make <standard-pen> :width 3 :dashes nil)
-             (make <standard-pen> :width 4 :dashes nil)) (declare (dylan-type $solid-pens <simple-object-vector>)))
+(defparameter $solid-pens (vector (make-instance 'standard-pen :width 0 :dashes nil)
+             +solid-pen+                ; width: 1, dashes: #f
+             (make-instance 'standard-pen :width 2 :dashes nil)
+             (make-instance 'standard-pen :width 3 :dashes nil)
+             (make-instance 'standard-pen :width 4 :dashes nil)))
 
-(defconstant $dashed-pens (vector (make <standard-pen> :width 0 :dashes t)
-             $dashed-pen                (funcall ; width: 1, dashes: #t
-             make <standard-pen> :width 2 :dashes t)
-             (make <standard-pen> :width 3 :dashes t)
-             (make <standard-pen> :width 4 :dashes t)) (declare (dylan-type $dashed-pens <simple-object-vector>)))
+(defparameter $dashed-pens (vector (make-instance 'standard-pen :width 0 :dashes t)
+             +dashed-pen+                ; width: 1, dashes: #t
+             (make-instance 'standard-pen :width 2 :dashes t)
+             (make-instance 'standard-pen :width 3 :dashes t)
+             (make-instance 'standard-pen :width 4 :dashes t)))
 
-(defmethod make
-    ((class (eql <pen>))
-     &key (width 1) (units :|normal|) dashes
-          (joint-shape :|miter|) (cap-shape :|butt|)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (pen <standard-pen>)))
-  (cond ((and (and (and (and (and (integral? width)
-      (and (<= 0 width) (<= width 4)))
-      (eq units :|normal|))
-      (or (eq dashes t) (eq dashes nil)))
-      (eq joint-shape :|miter|))
-      (eq cap-shape :|butt|))
-    (aref ; Cache the common case when only DASHES: and WIDTH: are provided
-    (cond (dashes $dashed-pens) (t $solid-pens)) width))
-  (t
-    (make <standard-pen>
-         :width width :units units :dashes dashes
-         :joint-shape joint-shape :cap-shape cap-shape))))
+(defun make-pen
+    (&key (width 1) (units :normal) dashes
+          (joint-shape :miter) (cap-shape :butt))
+  (check-type width (real 0 *))
+  (check-type units pen-unit)
+  (check-type joint-shape pen-joint-shape)
+  (check-type cap-shape pen-cap-shape)
+  (cond ((and (integerp width)
+              (<= 0 width 4)
+              (eq units :normal)
+              (typep dashes 'boolean)
+              (eq joint-shape :miter)
+              (eq cap-shape :butt))
+         (aref ; Cache the common case when only DASHES: and WIDTH: are provided
+          (if dashes $dashed-pens $solid-pens) width))
+        (t
+         (unless (eq dashes t)
+           (map nil (lambda (n) (check-type n (real (0) *))) dashes))
+         (make-instance 'standard-pen
+           :width width :units units :dashes (if (eq dashes t) t (copy-seq dashes))
+           :joint-shape joint-shape :cap-shape cap-shape))))
 
 
 ;/ Contrasting dash patterns
 
-(defconstant $dash-pattern-grain-size 3 (declare (dylan-type $dash-pattern-grain-size <integer>)))
+(defconstant $dash-pattern-grain-size 3)
 
-(defconstant $contrasting-dash-patterns (vector
+(defparameter $contrasting-dash-patterns (vector
         (vector 1 1)                                                ; 2
          (vector 2 1) (vector 1 2)                                        ; 3
          (vector 3 1) (vector 2 2)                                        ; 4
          (vector 2 3) (vector 1 4) (vector 2 1 1 1) (vector 1 2 1 1)        ; 5
          (vector 4 2) (vector 3 3) (vector 2 4) (vector 3 1 1 1) (vector 2 2 1 1) (vector 3 2 1 1)
-         (vector 3 1 2 1)) (declare (dylan-type $contrasting-dash-patterns <simple-object-vector>)))
+         (vector 3 1 2 1)))
 
-(defmethod make-contrasting-dash-patterns
-    ((n <integer>) &key (k $unsupplied)) (declare (dylan-modifiers sealed)) (declare (dylan-results dashes))
-  (check-type n (limited <integer> :min 2 :max 16))
-  (local (local-method make-dash-pattern (index) (declare (dylan-results (pattern <vector>)))
-          (let ((known (aref $contrasting-dash-patterns index))))
-          (let ((pattern (make <simple-vector> :size (size known)))) (declare (dylan-type pattern <simple-object-vector>)))
-          (loop for i :: <integer> from 0 below size (known) do
-            (setf (aref pattern i) (* (aref pattern i) $dash-pattern-grain-size)))
-          pattern))
-  (cond ((unsupplied? k)
-    (let ((patterns (make <simple-vector> :size n))) (declare (dylan-type patterns <simple-object-vector>)))
-    (without-bounds-checks
-      (loop for i :: <integer> from 0 below n do
-        (setf (aref patterns i) (make-dash-pattern i))))
-    patterns)
-  (t
-    (assert (< k n)
-           "The index %d must be smaller than the count %d" k n)
-    (make-dash-pattern k))))
+(defun make-contrasting-dash-patterns
+    (n &key (k nil supplied-p))
+  (check-type n (integer 2 16))
+  (flet ((make-dash-pattern (index)
+           (let* ((known (aref $contrasting-dash-patterns index))
+                  (pattern (make-array (length known))))
+             (loop for i from 0 below (length known) do
+               ;; Scale the source, not the uninitialized destination.
+               (setf (aref pattern i) (* (aref known i) $dash-pattern-grain-size)))
+             pattern)))
+    (cond ((not supplied-p)
+           (let ((patterns (make-array n)))
+             (loop for i from 0 below n do
+               (setf (aref patterns i) (make-dash-pattern i)))
+             patterns))
+          (t
+           (assert (and (integerp k) (<= 0 k) (< k n)) (k)
+             "The index ~D must be smaller than the count ~D" k n)
+           (make-dash-pattern k)))))
 
+(defgeneric contrasting-dash-patterns-limit (port))
 (defmethod contrasting-dash-patterns-limit
-    (_port) (declare (dylan-results (limit <integer>)))
+    (_port)
+  (declare (ignore _port))
   16)

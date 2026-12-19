@@ -5,144 +5,87 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim.reversi)
+
 ;/ Algorithms
 
-(defconstant $algorithms (make <table>))
+(defparameter *algorithms* (make-hash-table))
 
-(defmethod install-algorithm
-    ((algorithm <algorithm>) (title <string>)) (declare (dylan-results))
-  (setf (aref $algorithms algorithm) title))
+(defun install-algorithm (algorithm title)
+  (setf (gethash algorithm *algorithms*) title))
 
-(defconstant $default-algorithm :|minimize-opponents-choices-aware-of-corners|)
-(defconstant $default-white-algorithm $default-algorithm)
-(defconstant $default-black-algorithm $default-algorithm)
+(defconstant +default-algorithm+ :minimize-opponents-choices-aware-of-corners)
 
-(defmethod default-algorithm-for-player
-    ((player <player>)) (declare (dylan-results (algorithm <algorithm>)))
-  (dylan-select player
-    :|white| => $default-white-algorithm
-    :|black| => $default-black-algorithm))
+(defun default-algorithm-for-player (player)
+  (declare (ignore player))
+  +default-algorithm+)
 
 
-(funcall ;/ Random player
+;/ Random player
 
-install-algorithm :|random| "Random")
+(install-algorithm :random "Random")
 
-(defmethod choose-move-for-player
-    ((algorithm (eql :|random|))
-     (board <reversi-board>) (player <player>) (all-moves <sequence>))
- (declare (dylan-results (move (false-or <sequence>))))
-  (ignore player)
-  (let ((no-of-moves (size all-moves))))
-  (cond ((> no-of-moves 0)
-    (aref all-moves (random no-of-moves)))))
+(defmethod choose-move-for-player ((algorithm (eql :random)) board player all-moves)
+  (declare (ignore board player))
+  (when all-moves (nth (random (length all-moves)) all-moves)))
 
 
-(funcall ;/ 'Most pieces' player
+;/ 'Most pieces' and 'Least pieces' players
 
-install-algorithm :|most-pieces| "Most Pieces")
+(install-algorithm :most-pieces "Most Pieces")
+(install-algorithm :least-pieces "Least Pieces")
 
-(defmethod choose-move-for-player
-    ((algorithm (eql :|most-pieces|))
-     (board <reversi-board>) (player <player>) (all-moves <sequence>))
- (declare (dylan-results (move (false-or <sequence>))))
-  (let ((best-length (max-size all-moves))))
-  (let ((best-moves (choose (lambda (move)
-               (equal (size move) best-length))
-             all-moves))))
-  (choose-move-for-player :|random| board player best-moves))
+(defun moves-with-best-score (moves prefer score)
+  (when moves
+    (let ((best-score (funcall score (first moves)))
+          (best-moves nil))
+      (dolist (move moves best-moves)
+        (let ((value (funcall score move)))
+          (when (funcall prefer value best-score)
+            (setf best-score value best-moves nil))
+          (when (= value best-score)
+            (push move best-moves)))))))
 
-(defmethod max-size
-    ((sequence <sequence>)) (declare (dylan-results (max-size <integer>)))
-  (reduce (lambda (total x)
-           (max total (size x)))
-         0 sequence))
+(defmethod choose-move-for-player ((algorithm (eql :most-pieces)) board player all-moves)
+  (choose-move-for-player :random board player (moves-with-best-score all-moves #'> #'length)))
 
-
-(funcall ;/ 'Least pieces' player
-
-install-algorithm :|least-pieces| "Least Pieces")
-
-(defmethod choose-move-for-player
-    ((algorithm (eql :|least-pieces|))
-     (board <reversi-board>) (player <player>) (all-moves <sequence>))
- (declare (dylan-results (move (false-or <sequence>))))
-  (let ((worst-length (min-size all-moves))))
-  (let ((best-moves (choose (lambda (move)
-               (equal (size move) worst-length))
-             all-moves))))
-  (choose-move-for-player :|random| board player best-moves))
-
-(defmethod min-size
-    ((sequence <sequence>)) (declare (dylan-results (min-size <integer>)))
-  (reduce (lambda (total x)
-           (cond (total
-             (min total (size x)))
-           (t
-             (size x))))
-         nil sequence))
+(defmethod choose-move-for-player ((algorithm (eql :least-pieces)) board player all-moves)
+  (choose-move-for-player :random board player (moves-with-best-score all-moves #'< #'length)))
 
 
-(funcall ;/ 'Minimize opponents choices' player
+;/ 'Minimize opponents choices' player
 
-install-algorithm :|minimize-opponents-choices| "Minimize Opponents Choices")
+(install-algorithm :minimize-opponents-choices "Minimize Opponents Choices")
 
-(defmethod choose-move-for-player
-    ((algorithm (eql :|minimize-opponents-choices|))
-     (board <reversi-board>) (player <player>) (all-moves <sequence>))
- (declare (dylan-results (move (false-or <sequence>))))
-  (let ((temp-board (make <reversi-board> :size (reversi-board-size board)))))
-  (let ((other-player (other-player player))))
-  (let ((no-of-squares (reversi-board-no-of-squares board))))
-  (let ((minimum-choices no-of-squares)))
-  (let ((best-moves (make <stretchy-vector>))))
-  (loop for move in all-moves do
-    (copy-board temp-board board)
-    (perform-move temp-board player move)
-    (let ((no-of-moves (number-of-possible-moves-for-player temp-board other-player))))
-    (cond ((< no-of-moves minimum-choices)
-      (setf (size best-moves) 0)
-      (setf minimum-choices no-of-moves)))
-    (cond ((equal no-of-moves minimum-choices)
-      (setf best-moves (add! best-moves move)))))
-  (choose-move-for-player :|random| board player best-moves))
+(defmethod choose-move-for-player ((algorithm (eql :minimize-opponents-choices)) board player all-moves)
+  (let ((temp-board (make-instance 'reversi-board :size (reversi-board-size board)))
+        (opponent (other-player player)))
+    (flet ((choices (move)
+             (copy-board temp-board board)
+             (perform-move temp-board player move)
+             (number-of-possible-moves-for-player temp-board opponent)))
+      (choose-move-for-player :random board player (moves-with-best-score all-moves #'< #'choices)))))
 
 
 ;/ 'Corner aware algorithm' players
 
-(defmethod play-algorithm-aware-of-corners
-    ((algorithm <algorithm>) (board <reversi-board>) (player <player>)
-     (all-moves <sequence>))
- (declare (dylan-results (move (false-or <sequence>))))
-  (or (or (choose-move-for-player algorithm board player
-                         (all-corner-moves board all-moves))
-    (choose-move-for-player algorithm board player
-                             (all-but-next-to-untaken-corner-moves
-                               board player all-moves)))
-    (choose-move-for-player algorithm board player all-moves)))
+(defun play-algorithm-aware-of-corners (algorithm board player all-moves)
+  (choose-move-for-player algorithm board player
+                          (or (all-corner-moves board all-moves)
+                              (all-but-next-to-untaken-corner-moves board player all-moves)
+                              all-moves)))
 
-(install-algorithm :|most-pieces-aware-of-corners|
-                  "Most Pieces Aware Of Corners")
-(install-algorithm :|least-pieces-aware-of-corners|
-                  "Least Pieces Aware Of Corners")
-(install-algorithm :|minimize-opponents-choices-aware-of-corners|
-                  "Minimize Opponents Choices Aware Of Corners")
+(install-algorithm :most-pieces-aware-of-corners "Most Pieces Aware Of Corners")
+(install-algorithm :least-pieces-aware-of-corners "Least Pieces Aware Of Corners")
+(install-algorithm :minimize-opponents-choices-aware-of-corners "Minimize Opponents Choices Aware Of Corners")
 
-(defmethod choose-move-for-player
-    ((algorithm (eql :|most-pieces-aware-of-corners|))
-     (board <reversi-board>) (player <player>) (all-moves <sequence>))
- (declare (dylan-results (move (false-or <sequence>))))
-  (play-algorithm-aware-of-corners :|most-pieces| board player all-moves))
+(defmethod choose-move-for-player ((algorithm (eql :most-pieces-aware-of-corners)) board player all-moves)
+  (play-algorithm-aware-of-corners :most-pieces board player all-moves))
 
-(defmethod choose-move-for-player
-    ((algorithm (eql :|least-pieces-aware-of-corners|))
-     (board <reversi-board>) (player <player>) (all-moves <sequence>))
- (declare (dylan-results (move (false-or <sequence>))))
-  (play-algorithm-aware-of-corners :|least-pieces| board player all-moves))
+(defmethod choose-move-for-player ((algorithm (eql :least-pieces-aware-of-corners)) board player all-moves)
+  (play-algorithm-aware-of-corners :least-pieces board player all-moves))
 
-(defmethod choose-move-for-player
-    ((algorithm (eql :|minimize-opponents-choices-aware-of-corners|))
-     (board <reversi-board>) (player <player>) (all-moves <sequence>))
- (declare (dylan-results (move (false-or <sequence>))))
-  (play-algorithm-aware-of-corners
-    :|minimize-opponents-choices| board player all-moves))
+(defmethod choose-move-for-player ((algorithm (eql :minimize-opponents-choices-aware-of-corners))
+                                   board player all-moves)
+  (play-algorithm-aware-of-corners :minimize-opponents-choices board player all-moves))

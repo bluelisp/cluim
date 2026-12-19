@@ -5,263 +5,146 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim.deuce)
+
 ;/ Major modes
 
-(define-protocol <<mode>>
-  getter (mode-name
-    mode :: <mode>) (=> name :: <string>)
-  ; Any side effects done by 'enter-mode' must get undone by 'exit-mode'!
-  function (enter-mode
-    buffer :: <buffer> mode :: <mode>) (=>)
-  function (exit-mode
-    buffer :: <buffer> mode :: <mode>) (=>))
+(defclass major-mode (mode)
+  ((command-sets :initarg :command-sets :initform nil :reader mode-command-sets)
+   (initial-minor-modes :initarg :minor-modes :initform nil :reader mode-initial-minor-modes)
+   (word-syntax :initarg :word-syntax :initform *default-word-syntax* :reader word-syntax-table)
+   (atom-syntax :initarg :atom-syntax :initform *default-atom-syntax* :reader atom-syntax-table)
+   (list-syntax :initarg :list-syntax :initform *default-list-syntax* :reader list-syntax-table)))
+(defgeneric mode-name (mode))
+(defgeneric source-file-type (mode))
+(defmethod source-file-type ((mode major-mode)) nil)
 
-(define-protocol <<major-mode>> <<mode>>
-  function (initialize-major-mode
-    mode :: <major-mode> &key command-set) (=>)
-  getter (mode-command-set
-    mode :: <major-mode>) (=> command-set :: <command-set>)
-  getter (mode-initial-minor-modes
-    mode :: <major-mode>) (=> modes :: <sequence>)
-  getter (word-syntax-table
-    mode :: (type-union <major-mode> <buffer>)) (=> table :: <syntax-table>)
-  getter (atom-syntax-table
-    mode :: (type-union <major-mode> <buffer>)) (=> table :: <syntax-table>)
-  getter (list-syntax-table
-    mode :: (type-union <major-mode> <buffer>)) (=> table :: <syntax-table>)
-  getter (source-file-type
-    mode :: <major-mode>) (=> file-type)
-  getter (binary-file-type
-    mode :: <major-mode>) (=> file-type)
-  ; Command execution is a property of the mode so that major and minor
-  ; modes can put a "wrapper" around command execution
-  function (execute-command
-    mode :: <major-mode> frame :: <editor-frame> command :: <function>) (=>)
-  ; Returns a sequence of item sets for the Mouse-Right menu for a buffer
-  ; Each item set is a sequence of items, and will be separated from the
-  ; other item sets by a divider line
-  function (buffer-command-menu-items
-    mode :: <major-mode> buffer :: <buffer>) (=> menu-items-sequence :: <sequence>))
+; Any side effects done by 'enter-mode' must get undone by 'exit-mode'!
+(defgeneric enter-mode (buffer mode))
+(defgeneric exit-mode (buffer mode))
+(defmethod enter-mode ((buffer buffer) (mode major-mode)) mode)
+(defmethod exit-mode ((buffer buffer) (mode major-mode)) mode)
 
-; The major mode of a buffer controls the behavior of Deuce on the
-; contents of that buffer, for example, by installing different command
-; sets and implementing language-specific behavior.
-(defclass <major-mode> (<mode>) ((dylan-slot
-  slot mode-command-set :: <command-set> = $standard-command-set ,
-    :init-keyword :command-set) (dylan-slot
-  slot word-syntax-table :: <syntax-table> = $default-word-syntax ,
-    :init-keyword :word-syntax) (dylan-slot
-  slot atom-syntax-table :: <syntax-table> = $default-atom-syntax ,
-    :init-keyword :atom-syntax) (dylan-slot
-  slot list-syntax-table :: <syntax-table> = $default-list-syntax ,
-    :init-keyword :list-syntax)) (declare (dylan-modifiers open abstract primary)))
-
-(defmethod major-mode?
-    ((mode <major-mode>)) (declare (dylan-modifiers sealed inline)) (declare (dylan-results (major-mode? <boolean>)))
-  t)
-
-(defmethod initialize
-    ((mode <major-mode>) &key) (declare (dylan-results))
-  (next-method)
-  (initialize-major-mode mode))
-
-(defmethod initialize-major-mode
-    ((mode <major-mode>) &key command-set) (declare (dylan-results))
-  (ignore command-set)
-  nil)
-
-
-(defparameter *major-modes* (make <stretchy-vector>) (declare (dylan-type *major-modes* <stretchy-object-vector>)))
+(defvar *mode-instances* (make-hash-table))
+(defvar *keyword->major-mode* (make-hash-table))
+(defvar *file-type->major-mode* (make-hash-table :test #'equalp))
 
 ; Major modes are interned
-(defmethod find-mode
-    ((class (subclass <major-mode>))) (declare (dylan-results (mode <major-mode>)))
-  (block return
-    (loop for mode :: <major-mode> in *major-modes* do
-      (when (eq (object-class mode) class)
-        (return mode)))
-    (let ((mode (make class))))
-    (add! *major-modes* mode)
+(defun find-mode (designator)
+  (etypecase designator
+    (mode designator)
+    (keyword (find-mode-from-keyword designator))
+    ((or symbol class)
+     (let ((class (if (symbolp designator) (find-class designator) designator)))
+       (unless (subtypep class 'mode)
+         (error "~S is not a Deuce mode." designator))
+       (or (gethash class *mode-instances*)
+           (setf (gethash class *mode-instances*) (make-instance class)))))))
+
+(defun register-major-mode (name mode &rest extensions)
+  (check-type name keyword)
+  (let ((mode (find-mode mode)))
+    (check-type mode major-mode)
+    (dolist (extension extensions) (check-type extension string))
+    (setf (gethash name *keyword->major-mode*) mode)
+    (dolist (extension extensions)
+      (setf (gethash extension *file-type->major-mode*) mode))
     mode))
 
-(defparameter *keyword->major-mode* (make <table>) (declare (dylan-type *keyword->major-mode* <object-table>)))
+(defun find-mode-from-keyword (keyword)
+  (or (gethash keyword *keyword->major-mode*) (find-mode 'fundamental-mode)))
 
-(defun find-mode-from-keyword
-    ((keyword <symbol>)) (declare (dylan-results (mode <major-mode>)))
-  (find-mode (gethash *keyword->major-mode* keyword
-                    :default <fundamental-mode>)))
+(defun find-mode-from-file-type (file-type)
+  (or (and file-type (gethash (string file-type) *file-type->major-mode*))
+      (find-mode 'fundamental-mode)))
 
-(defparameter *file-type->major-mode* (make <table>) (declare (dylan-type *file-type->major-mode* <object-table>)))
+(defun find-mode-from-pathname (pathname)
+  (find-mode-from-file-type (pathname-type pathname)))
 
-(defun find-mode-from-file-type
-    ((file-type (false-or (type-union <symbol> <string>))))
- (declare (dylan-results (mode <major-mode>)))
-  (find-mode (gethash *file-type->major-mode* (and file-type (as <symbol> file-type))
-                    :default <fundamental-mode>)))
+(defun change-buffer-mode (buffer designator)
+  (let ((new (find-mode designator)) (old (buffer-major-mode buffer)))
+    (check-type new major-mode)
+    (unless (eq old new)
+      (let ((previous-minor-modes (copy-list (buffer-minor-modes buffer)))
+            (initial-minor-modes (mapcar #'find-mode (mode-initial-minor-modes new))))
+        (dolist (mode initial-minor-modes) (check-type mode minor-mode))
+        (handler-case
+            (progn
+              (when old (exit-mode buffer old))
+              (dolist (mode previous-minor-modes) (exit-mode buffer mode))
+              (setf (slot-value buffer 'major-mode) new)
+              (enter-mode buffer new)
+              (dolist (mode initial-minor-modes) (enter-mode buffer mode)))
+          (error (condition)
+            (when (eq new (buffer-major-mode buffer)) (ignore-errors (exit-mode buffer new)))
+            (dolist (mode (buffer-minor-modes buffer)) (ignore-errors (exit-mode buffer mode)))
+            (setf (slot-value buffer 'major-mode) old (slot-value buffer 'minor-modes) nil)
+            (when old (enter-mode buffer old))
+            (dolist (mode previous-minor-modes) (enter-mode buffer mode))
+            (error condition)))))
+    new))
 
-(defun find-mode-from-pathname
-    ((pathname <pathname>)) (declare (dylan-results (mode <major-mode>)))
-  (let ((locator (as <file-locator> pathname))))
-  (let ((extension (locator-extension locator))))
-  (find-mode-from-file-type extension))
+(defmethod (setf buffer-major-mode) (mode (buffer buffer))
+  (change-buffer-mode buffer mode))
 
-; Set 'buffer-major-mode' to enter the given major mode, and enter
-; any initial minor modes
-(defmethod enter-mode
-    ((buffer <buffer>) (mode <major-mode>)) (declare (dylan-results))
-  (setf (buffer-major-mode buffer) mode)
-  ; Enter the initial set of minor modes, too
-  (loop for minor-mode :: <minor-mode> in mode-initial-minor-modes (mode) do
-    (enter-mode buffer minor-mode)))
+;/ Mode syntax tables
 
-; Undo any 'enter-mode' side-effects for the major mode, then exit
-; the minor modes as well
-; Note that we don't reset 'buffer-major-mode' to an "initial state",
-; but instead rely on the next call to 'enter-mode' to do this
-(defmethod exit-mode
-    ((buffer <buffer>) (mode <major-mode>)) (declare (dylan-results))
-  (loop until (empty? (buffer-major-mode-undo-list buffer)) do
-    (let ((undo (pop! (buffer-major-mode-undo-list buffer)))))
-    (apply (aref undo 0) (aref undo 1)))
-  ; Now exit the minor modes
-  (loop until (empty? (buffer-minor-modes buffer)) do
-    (let ((minor-mode (aref (buffer-minor-modes buffer) 0))) (declare (dylan-type minor-mode <minor-mode>)))
-    (exit-mode buffer minor-mode)))
+(defmethod word-syntax-table ((buffer buffer))
+  (word-syntax-table (buffer-major-mode buffer)))
 
-(defmethod mode-initial-minor-modes
-    ((mode <major-mode>)) (declare (dylan-results (modes <vector>)))
-  (vector))
+(defmethod atom-syntax-table ((buffer buffer))
+  (atom-syntax-table (buffer-major-mode buffer)))
 
+(defmethod list-syntax-table ((buffer buffer))
+  (list-syntax-table (buffer-major-mode buffer)))
 
-; Execution of all commands goes through 'execute-command'
-; Note that *editor-frame* and *buffer* must be correctly bound
-; NB: Be sure to look at 'do-execute-keyboard-macro' if you change this!
-;--- This is where we execute "command hooks" for "electric font" mode, etc
-(defmethod execute-command
-    ((mode <major-mode>) (frame <editor-frame>) (command <function>)) (declare (dylan-results))
-  (let ((window (frame-window frame))) (declare (dylan-type window <basic-window>)))
-  (let ((buffer (window-buffer window))) (declare (dylan-type buffer (false-or <basic-buffer>))))
-  ; A higher level should have already filtered out disabled commands,
-  ; but it's better to be safe than sorry...
-  (when (command-enabled? window command)
-    (let ((section (line-section (bp-line (window-point window))))))
-    (let ((history (and buffer (buffer-undo-history buffer :section section)))))
-    (multiple-value-bind (n-undo n-redo) (and history (undo-history-state history)))
-    (display-message window "")
-    (setf (frame-command frame) command)
-    (command frame)
-    (setf (frame-last-command frame) command)
-    (when history
-      (multiple-value-bind (nu nr) (undo-history-state history))
-      (when (or (not (equal nu n-undo)) (not (equal nr n-redo)))
-        (window-note-undo/redo window (not (equal nu 0)) (not (equal nr 0)))))
-    ; If we executed a "real" command, reset the numeric arg state,
-    ; but first record into the open keyboard macro, if any
-    (unless (eq (frame-last-command-type frame) :|number|)
-      (unless (eq (frame-last-command-type frame) :|macro|)
-        (let ((kbdmac (frame-keyboard-macro frame))))
-        (when (and kbdmac (not (keyboard-macro-closed? kbdmac)))
-          (let ((item (make <keyboard-macro-item>
-                          :command command
-                          :character (frame-command-character frame)
-                          :modifiers (frame-command-modifiers frame)
-                          :numeric-arg (frame-numeric-arg frame)
-                          :numeric-arg-state (frame-numeric-arg-state frame)))))
-          (add! (keyboard-macro-items kbdmac) item)))
-      (setf (frame-numeric-arg frame) 1)
-      (setf (frame-numeric-arg-state frame) nil))
-    (setf (funcall ; Once we've executed a command, reset the command reader state
-    frame-command-state frame) (standard-command-table (frame-command-set frame)))
-    ; Reset the goal X position unless we just did 'next-/previous-line'.
-    ; Note that the command may have changed the window or the major mode,
-    ; so we first recompute them from the frame.
-    (unless (eq (frame-last-command-type frame) :|line-motion|)
-      (let ((window (frame-window frame))) (declare (dylan-type window <basic-window>)))
-      (let ((buffer (window-buffer window))) (declare (dylan-type buffer (false-or <basic-buffer>))))
-      (let ((mode (and buffer (buffer-major-mode buffer)))))
-      (let ((bp (window-point window))))
-      (setf (window-goal-x-position window)
-        (cond (mode (index->position (bp-line bp) mode window (bp-index bp)))
-           (t 0))))
-    (funcall ; Now do redisplay
-    redisplay-window window)))
+(defun word-syntax (character object)
+  (character-syntax character (word-syntax-table object)))
 
-(defmethod execute-command-in-frame
-    ((frame <editor-frame>) (command <function>) &key (handle-errors? t)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (let ((window (frame-window frame))) (declare (dylan-type window <basic-window>)))
-  (let ((buffer (window-buffer window))) (declare (dylan-type buffer (false-or <basic-buffer>))))
-  (let ((mode (and buffer (buffer-major-mode buffer)))))
-  (cond (mode
-    (dynamic-bind (equal *editor-frame* frame)
-                  (equal *buffer* buffer)
-      (cond (handle-errors?
-        (block
-          (execute-command mode frame command)
-        (dylan-exception e :: <command-error>
-          (when (command-error-format-string e)
-            (apply display-error-message
-                  (command-error-window e)
-                  (command-error-format-string e) (command-error-format-arguments e)))
-          nil)))
-      (t
-        (execute-command mode frame command)))))
-  (t
-    (when window
-      (display-error-message window "Can't determine major mode")))))
+(defun atom-syntax (character object)
+  (character-syntax character (atom-syntax-table object)))
 
+(defun list-syntax (character object)
+  (character-syntax character (list-syntax-table object)))
 
-(defmethod source-file-type
-    ((mode <major-mode>)) (declare (dylan-results file-type))
-  nil)
+; Command execution is a property of the mode so that major and minor
+; modes can put a "wrapper" around command execution
+(defgeneric mode-command-binding (mode command-set gesture prefix)
+  (:documentation "Return a mode-specific editor command for GESTURE and PREFIX, or NIL."))
 
-(defmethod binary-file-type
-    ((mode <major-mode>)) (declare (dylan-results file-type))
-  nil)
+(defmethod mode-command-binding ((mode major-mode) command-set gesture prefix)
+  (let ((overlay (cdr (assoc (command-set-name command-set) (mode-command-sets mode)))))
+    (when overlay (command-set-binding overlay gesture prefix))))
 
+(defgeneric execute-mode-command (mode buffer command &rest arguments))
 
-(defmethod buffer-command-menu-items
-    ((mode <major-mode>) (buffer <buffer>))
- (declare (dylan-results (menu-items-vectors <vector>)))
-  (vector (vector (vector "Revert Buffer" revert-file)
-                (vector "Close Buffer" close-file)
-                (vector "Save Buffer" save-file))))
-
+(defmethod execute-mode-command ((mode major-mode) (buffer buffer) command &rest arguments)
+  (labels ((invoke (modes)
+             (if modes
+                 (execute-mode-command (first modes) buffer (lambda () (invoke (rest modes))))
+                 (apply command arguments))))
+    (invoke (buffer-minor-modes buffer))))
 
 ;/ Minor modes
 
-(defclass <minor-mode> (<mode>) () (declare (dylan-modifiers open abstract primary)))
+(defclass minor-mode (mode) ())
 
-(defmethod major-mode?
-    ((mode <minor-mode>)) (declare (dylan-modifiers sealed inline)) (declare (dylan-results (major-mode? <boolean>)))
-  nil)
+(defmethod enter-mode ((buffer buffer) (mode minor-mode))
+  (unless (member mode (buffer-minor-modes buffer))
+    (setf (slot-value buffer 'minor-modes)
+          (append (buffer-minor-modes buffer) (list mode))))
+  mode)
 
+(defmethod exit-mode ((buffer buffer) (mode minor-mode))
+  (setf (slot-value buffer 'minor-modes) (remove mode (buffer-minor-modes buffer)))
+  mode)
 
-(defparameter *minor-modes* (make <stretchy-vector>) (declare (dylan-type *minor-modes* <stretchy-object-vector>)))
-
-(defmethod find-mode
-    ((class (subclass <minor-mode>))) (declare (dylan-results (mode <minor-mode>)))
-  (block return
-    (loop for mode :: <minor-mode> in *minor-modes* do
-      (when (eq (object-class mode) class)
-        (return mode)))
-    (let ((mode (make class))))
-    (add! *minor-modes* mode)
-    mode))
-
-
-(defmethod enter-mode
-    ((buffer <buffer>) (mode <minor-mode>)) (declare (dylan-results))
-  (push-last (buffer-minor-modes buffer) mode))
-
-(defmethod exit-mode
-    ((buffer <buffer>) (mode <minor-mode>)) (declare (dylan-results))
-  (remove! (buffer-minor-modes buffer) mode))
-
+(defmethod execute-mode-command ((mode minor-mode) (buffer buffer) command &rest arguments)
+  (apply command arguments))
 
 ;/ Overwrite mode
 
-(defclass <overwrite-mode> (<minor-mode>) () (declare (dylan-modifiers sealed)))
+(defclass overwrite-mode (minor-mode) ())
 
-(defmethod mode-name
-    ((mode <overwrite-mode>)) (declare (dylan-results (name <byte-string>)))
-  "Overwrite")
+(defmethod mode-name ((mode overwrite-mode)) "Overwrite")

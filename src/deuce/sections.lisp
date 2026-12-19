@@ -5,304 +5,104 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim.deuce)
+
 ;/ Sections
 
-(define-protocol <<section>>
-  getter (section-container
-    section :: <section>) (=> container :: (false-or <source-container>))
-  getter (section-home-buffer
-    section :: <section> &key editor)
- (=> buffer :: (false-or <buffer>))
-  getter (section-start-line
-    section :: <section>) (=> line :: (false-or <line>))
-  setter (section-start-line-setter
-    line :: (false-or <line>) section :: <section>) (=> line :: (false-or <line>))
-  getter (section-end-line
-    section :: <section>) (=> line :: (false-or <line>))
-  setter (section-end-line-setter
-    line :: (false-or <line>) section :: <section>) (=> line :: (false-or <line>))
-  getter (section-nodes
-    section :: <section>) (=> nodes :: <sequence>)
-  setter (section-nodes-setter
-    nodes :: <sequence> section :: <section>) (=> nodes :: <sequence>)
-  getter (section-modification-tick
-    section :: <section>) (=> tick :: <integer>)
-  setter (section-modification-tick-setter
-    tick :: <integer> section :: <section>) (=> tick :: <integer>)
-  getter (section-sectionization-tick
-    section :: <section>) (=> tick :: <integer>)
-  setter (section-sectionization-tick-setter
-    tick :: <integer> section :: <section>) (=> tick :: <integer>)
-  getter (section-compilation-tick
-    section :: <section>) (=> tick :: <integer>)
-  setter (section-compilation-tick-setter
-    tick :: <integer> section :: <section>) (=> tick :: <integer>)
-  getter (section-lock
-    section :: <section>) (=> lock :: (false-or <exclusive-lock>))
-  function (add-line!
-    section :: <section> line :: <line> &key after) (=>)
-  function (remove-line!
-    section :: <section> line :: <line>) (=>)
-  function (note-section-changed
-    section :: <section>) (=>)
-  function (note-section-compiled
-    section :: <section>) (=>)
-  function (resectionize-section
-    section :: <section>) (=> resectionized? :: <boolean>)
-  getter (section-defining-line
-    section :: <section>) (=> line :: (false-or <line>))
-  function (section-definition-signature
-    section :: <section>) (=> signature)
-  function (section-definition-name
-    section :: <section>) (=> name :: (false-or <string>))
-  function (section-definition-type
-    section :: <section>) (=> type :: (false-or <symbol>)))
-
-(defconstant <section-separator-style> (one-of :|always| :|requested| :|never|))
-
 ; A section is the basic unit of user data, which is represented as a sequence
-; of lines.  A section can be contained by more than one node, but a section node
-; can contain only one section.  This containment of sections by section nodes
+; of lines. A section can be contained by more than one node, but a section node
+; can contain only one section. This containment of sections by section nodes
 ; means that the same section can simultaneously appear in multiple buffers.
-(defclass <basic-section> (<section>) ((dylan-slot
-  sealed slot section-container :: false-or (<source-container>) = nil ,
-    :init-keyword :container) (dylan-slot
-  ; The start and end of a linked list of lines
-  ; When both are #f, the section is empty
-  sealed slot section-start-line :: false-or (<basic-line>) ,
-    :required-init-keyword :start-line) (dylan-slot
-  sealed slot section-end-line :: false-or (<basic-line>) ,
-    :required-init-keyword :end-line) (dylan-slot
-  ; All of the nodes in which this section is contained.
-  ; We represent this as a list because the usual length is 1
-  sealed slot section-nodes :: <list> = #() ,
-    :init-keyword :nodes) (dylan-slot
-  ; The section is considered changed when the modification tick is greater
-  ; than the sectionization tick.  They are both initialized to the same value
-  ; when the container is sectionized.
-  sealed slot section-modification-tick :: <integer> = *tick*) (dylan-slot
-  sealed slot section-sectionization-tick :: <integer> = *tick*) (dylan-slot
-  sealed slot section-compilation-tick :: <integer> = *tick*) (dylan-slot
-  ; It's reasonable for every section in a container to share the
-  ; container's single recursive lock...
-  sealed constant slot section-lock :: false-or (<exclusive-lock>) = nil ,
-    :init-keyword :lock) (dylan-slot
-  ; Cached so that redisplay doesn't get slowed down
-  sealed slot %n-lines :: false-or (<integer>) = nil)) (declare (dylan-modifiers open abstract primary)))
+(defclass basic-section (section)
+  ((container :initform nil :accessor section-container)
+   ;; Buffer-local line objects project this text and carry positions and BPs
+   ;; in their own buffer. Include any terminal newline in TEXT explicitly.
+   (text :initarg :text :reader section-string)
+   ; All of the nodes in which this section is contained.
+   (nodes :initform nil :accessor section-nodes)
+   (tick :initform *tick* :reader section-modification-tick)
+   (revision :initform (gensym "SECTION-REVISION-") :accessor section-revision)))
 
-(defmethod section-home-buffer
-    ((section <basic-section>) &key (editor (frame-editor *editor-frame*))) (declare (dylan-modifiers sealed))
- (declare (dylan-results (buffer (false-or <basic-buffer>))))
-  (let ((container (section-container section))))
-  (cond (container
-    (funcall ; The section came from a source container, so return the buffer
-    ; into which the container was originally read.
-    container-home-buffer container :editor editor))
-  (t
-    ; The section isn't in a source container.  We could try to return
-    ; the section's original node, but that is often not the right thing,
-    ; so just return #f.  Higher-level code can always insert the section
-    ; into a dummy source container if this is not adequate.
-    nil)))
+(defclass simple-section (basic-section) ())
+(defclass definition-section (basic-section) ())
 
+(defmethod make-section-node ((section basic-section))
+  (make-instance 'section-node :section section))
 
-(defmethod make
-    ((class (eql <section>)) &rest initargs &key &allow-other-keys) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (section <simple-section>)))
-  (apply make <simple-section> initargs))
+(defmethod make-section-node ((section definition-section))
+  (make-instance 'definition-node :section section))
 
-(defclass <simple-section> (<basic-section>) () (declare (dylan-modifiers sealed)))
+(defgeneric section-definition-signature (section))
+(defgeneric section-definition-name (section))
+(defgeneric section-definition-type (section))
+(defgeneric section-read-only-p (section))
 
-(define-domain make sealed singleton (<simple-section>))
-(define-domain initialize sealed <simple-section>)
+(defmethod section-definition-signature ((section basic-section)) nil)
+(defmethod section-definition-name ((section basic-section)) nil)
+(defmethod section-definition-type ((section basic-section)) nil)
+(defmethod section-read-only-p ((section basic-section)) nil)
 
+(defun make-section (&key (text ""))
+  (check-type text string)
+  (make-instance 'simple-section :text (copy-seq text)))
 
-(defun make-empty-section
-    (&key (section-class <section>)) (declare (dylan-results (section <section>)))
-  (let ((section (make section-class
-                     :container nil
-                     :start-line nil :end-line nil))))
-  (let ((line (make <text-line>
-                     :contents ""
-                     :section section))))
-  (setf (section-start-line section) line)
-  (setf (section-end-line section) line)
-  section)
+(defun make-empty-section () (make-section))
 
+(defmethod note-section-changed ((section basic-section))
+  (setf (slot-value section 'tick) (incf *tick*)))
 
-; A class upon which language-specific definition sections are built
-(defclass <definition-section> (<basic-section>) () (declare (dylan-modifiers open abstract)))
+(defmethod count-lines ((section basic-section) &key skip-test)
+  (if skip-test
+      (let ((count 0))
+        (do-lines (lambda (line start end last)
+                    (declare (ignore line start end last))
+                    (incf count))
+                  section :skip-test skip-test)
+        count)
+      (1+ (count #\Newline (section-string section)))))
 
-(defmethod section-defining-line
-    ((section <basic-section>)) (declare (dylan-results (line (false-or <basic-line>))))
-  nil)
+(defun section-home-buffer (section)
+  (let ((container (section-container section)))
+    ;; The section came from a source container. Return its primary buffer.
+    (when container (container-home-buffer container))))
 
-(defmethod section-definition-signature
-    ((section <basic-section>)) (declare (dylan-results signature))
-  nil)
+(defun section-text (section)
+  (copy-seq (section-string section)))
 
-(defmethod section-definition-name
-    ((section <basic-section>)) (declare (dylan-results (name (false-or <string>))))
-  nil)
+(defun section-node (section buffer)
+  (find buffer (section-nodes section) :key #'node-buffer))
 
-(defmethod section-definition-type
-    ((section <basic-section>)) (declare (dylan-results (type (false-or <symbol>))))
-  nil)
+(defun section-line-range (section index)
+  (let ((text (section-string section)))
+    (check-type index (integer 0))
+    (loop with start = 0 for row below index
+          for end = (position #\Newline text :start start)
+          unless end do (error "No line ~D in this section." index)
+          do (setf start (1+ end))
+          finally (return (values start (position #\Newline text :start start))))))
 
+; Adding and removing a section line uses section-relative coordinates.
+; The projected line objects and their moving points belong to each buffer.
+(defun insert-section-line! (section index text)
+  (when (find #\Newline text) (error "Insert one section line at a time."))
+  (let ((count (count-lines section)))
+    (cond ((and (zerop index) (zerop (length (section-string section))))
+           (edit-section section 0 "" text))
+          ((= index count)
+           (edit-section section (length (section-string section)) "" (format nil "~%~A" text)))
+          (t (let ((start (section-line-range section index)))
+               (edit-section section start "" (format nil "~A~%" text)))))))
 
-(defmethod do-lines
-    ((function <function>) (section <basic-section>)
-     &key (from-end? nil) (skip-test line-for-display-only?)) (declare (dylan-results))
-  (multiple-value-bind (start-line end-line (step <function>)) (cond (from-end?
-        (values (section-end-line section) (section-start-line section) line-previous))
-      (t
-        (values (section-start-line section) (section-end-line section) line-next))))
-  (when start-line        ; the section might be empty
-    (block break
-      (loop for line = start-line then step (line) do
-        (when (and line (or (not skip-test) (not (skip-test line))))
-          (let ((si 0)))
-          (let ((ei (line-length line))))
-          (function line si ei (eq line end-line)))
-        (when (or (not line) (eq line end-line))
-          (break))))))
+(defun delete-section-line! (section index)
+  (multiple-value-bind (start end) (section-line-range section index)
+    (let ((text (section-string section)))
+      (cond (end (incf end))
+            (t (setf end (length text) start (max 0 (1- start)))))
+      (edit-section section start (subseq text start end) ""))))
 
-(defmethod count-lines
-    ((section <basic-section>)
-     &key (skip-test line-for-display-only?) (cache-result? nil))
- (declare (dylan-results (nlines <integer>)))
-  (or (and cache-result? (%n-lines section))
-  (progn
-      (let ((n 0)) (declare (dylan-type n <integer>)))
-      (do-lines (lambda ((line <line>) si ei last?)
-                 (ignore line si ei last?)
-                 (inc! n)) section :skip-test skip-test)
-      (when cache-result?
-        (setf (%n-lines section) n))
-      n)))
-
-; Note that this _does_ include a '\n' character at the end of each line
-(defmethod as
-    ((class (subclass <string>)) (section <basic-section>))
- (declare (dylan-results (string <byte-string>)))
-  (let ((bp1 (line-start (section-start-line section)))))
-  (let ((bp2 (line-end (section-end-line section)))))
-  (let ((interval (make-interval bp1 bp2 :in-order? t))))
-  (as <byte-string> interval))
-
-
-(defmethod note-section-changed
-    ((section <basic-section>)) (declare (dylan-results))
-  (setf (section-modification-tick section) (tick))
-  ; Notify the source container that some of its data changed
-  (let ((container (section-container section))))
-  (when container
-    (note-container-changed container))
-  ; Then tell all the nodes using this section that they have changed, too
-  (loop for node :: <basic-node> in section-nodes (section) do
-    (note-node-changed node)))
-
-(defmethod note-section-compiled
-    ((section <basic-section>)) (declare (dylan-results))
-  (setf (section-compilation-tick section) (section-modification-tick section)))
-
-(defmethod resectionize-section
-    ((section <basic-section>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (resectionized? <boolean>)))
-  (when (< (section-sectionization-tick section) (section-modification-tick section))
-    (let ((container (section-container section))))
-    ; If the container has hard sections, those sections are definitive,
-    ; so don't go resectionizing this section
-    (when (and container (not (container-has-hard-sections? container)))
-      (let ((mode (find-mode-from-pathname (container-pathname container)))))
-      (let ((resectionized? (do-resectionize-section mode section))))
-      (setf (section-sectionization-tick section) (section-modification-tick section))
-      ; If we resectionized this section, arrange to redisplay it
-      (when resectionized?
-        (do-associated-windows window :: (equal <basic-window> *editor-frame*))
-          (let ((buffer (window-buffer window))))
-          (when (and buffer (buffer-contains-section? buffer section))
-            (queue-redisplay window $display-all))))
-      resectionized?))
-end (local-method resectionize-section (dylan:semicolon)
-
-
-;/ Adding and removing lines to sections
-
-(defmethod add-line!
-    ((section <basic-section>) (line <basic-line>)
-     &key (after (type-union <basic-line> (one-of nil :|start| :|end|)) :|end|)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (assert (not (line-section line))
-         "The line %= is already in the section %=" line (line-section line))
-  (multiple-value-bind (next prev) (dylan-select after
-        nil , :|start| =>
-          (values (section-start-line section) nil)
-        :|end| =>
-          (values nil (section-end-line section))
-        otherwise =>
-          (assert (eq (line-section after) section)
-                 "The 'after' line %= is not in the section %=" after section)
-          (values (line-next after) after)))
-  (setf (line-section line) section)
-  (setf (line-next line) next)
-  (setf (line-previous line) prev)
-  (cond (next
-    (setf (line-previous next) line))
-  (t
-    (setf (section-end-line section) line)
-    ; Update the end BPs of any nodes using this section
-    (loop for node :: <basic-node> in section-nodes (section) do
-      (move-bp! (interval-end-bp node) line (line-length line)))))
-  (cond (prev
-    (setf (line-next prev) line))
-  (t
-    (setf (section-start-line section) line)
-    ; Update the start BPs of any nodes using this section
-    (loop for node :: <basic-node> in section-nodes (section) do
-      (move-bp! (interval-start-bp node) line 0))))
-  (update-section-line-count section 1))
-
-(defmethod remove-line!
-    ((section <basic-section>) (line <basic-line>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (assert (eq (line-section line) section)
-         "The line %= is not in the section %=" line section)
-  (multiple-value-bind (next prev) (values (line-next line) (line-previous line)))
-  (cond (next
-    (setf (line-previous next) prev))
-  (t
-    (setf (section-end-line section) prev)
-    (loop for node :: <basic-node> in section-nodes (section) do
-      (move-bp! (interval-end-bp node) prev (line-length prev)))))
-  (cond (prev
-    (setf (line-next prev) next))
-  (t
-    (setf (section-start-line section) next)
-    (loop for node :: <basic-node> in section-nodes (section) do
-      (move-bp! (interval-start-bp node) next 0))))
-  (setf (funcall ;---*** Set 'line-section' to #f when we're sure nobody is relying on it
-  line-next line) nil)
-  (setf (line-previous line) nil)
-  (funcall ; If any windows are starting their redisplay at the line
-  ; we just removed, we better fix them up now
-  ;--- This is dubious modularity, but at least it's very centralized
-  do-associated-windows window :: (equal <basic-window> *editor-frame*))
-    (when (eq (window-initial-line window) line)
-      (setf (window-initial-line window) next)))
-  (update-section-line-count section -1)) remove-line!
-
-(defmethod update-section-line-count
-    ((section <basic-section>) (delta <integer>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  ; Update the line count for this section
-  (when (%n-lines section)
-    (setf (%n-lines section) (+ (%n-lines section) delta)))
-  ; Update every window which has a buffer containing this section
-  ;--- This looping is probably not too bad, since most sections are in only one node
-  (loop for node :: <basic-node> in section-nodes (section) do
-    (let ((buffer (node-buffer node))))
-    (when buffer
-      (do-associated-windows window :: (equal <basic-window> *editor-frame*))
-        (let ((buffer (window-buffer window))))
-        (when (and (and buffer
-              (%total-lines window))
-              (buffer-contains-section? buffer section))
-          (setf (window-total-lines window) (+ (%total-lines window) delta))))))
-end (local-method update-section-line-count (dylan:semicolon))
+(defmethod do-lines (function (section basic-section) &key from-end skip-test)
+  (let ((view (or (section-node section (section-home-buffer section))
+                  (first (section-nodes section)))))
+    (do-lines function (or view (make-buffer :text (section-string section)))
+              :from-end from-end :skip-test skip-test)))

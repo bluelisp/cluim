@@ -5,4 +5,7 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(play-pente)
+
+(in-package #:cluim.pente)
+
+;; The executable entry point PLAY-PENTE is called by the standalone launcher.

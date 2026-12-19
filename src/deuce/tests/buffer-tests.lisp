@@ -5,437 +5,305 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-test buffer-creation-test
+
+(in-package #:cluim.deuce-tests)
+
+(defun buffer-creation-test ()
   ; -=- make-empty-buffer -=-
-  (let ((new-buffer (make-empty-buffer <non-file-buffer>))))
-  (dynamic-bind (equal *buffer* new-buffer)
-    (check-equal
-      "New buffer is in fundamental mode"
-       (buffer-major-mode new-buffer) (find-mode <fundamental-mode>))
-    (let ((node (buffer-start-node new-buffer))))
-    (let ((end-node (buffer-end-node new-buffer))))
-    (check-true
-      "New buffer contains exactly 1 node"
-       (and (eq node end-node) (not (eq node nil))))
-    (check-equal
-      "Node believes it is contained in new buffer"
-       (node-buffer node) new-buffer)
-    (let ((section (node-section node))))
-    (check-true
-      "Node contains section"
-       (and section (equal (section-nodes section) (list node))))
-    (let ((line (section-start-line section))))
-    (let ((end-line (section-end-line section))))
-    (check-true
-      "Section contains exactly 1 empty line"
-       (and (and line (eq line end-line)) (eq (line-length line) 0)))
-    (let ((start-bp (interval-start-bp new-buffer))))
-    (let ((end-bp (interval-end-bp new-buffer))))
-    (check-true
-      "Buffer interval BPs point to that line"
-       (and (eq (bp-line start-bp) line) (eq line (bp-line end-bp))))
-    (let ((start-bp-buffer (bp-buffer start-bp))))
-    (let ((end-bp-buffer (bp-buffer end-bp))))
-    (check-true
-      "Buffer interval BPs are in correct buffer"
-       (and (eq start-bp-buffer new-buffer) (eq new-buffer end-bp-buffer)))
-    (check-true
-      "end-bp is moving and start-bp is not"
-       (and (moving-bp? end-bp) (not (moving-bp? start-bp))))
-    (check-true
-      "end-bp does not precede start-bp"
-       (or (equal start-bp end-bp) (bp-less? start-bp end-bp)))))
+  (let* ((buffer (make-empty-buffer))
+         (node (buffer-start-node buffer))
+         (section (node-section node)))
+    (assert (typep (buffer-major-mode buffer) 'fundamental-mode))
+    (check-buffer-nodes buffer (list section))
+    (check-buffer buffer "")
+    (assert (= 1 (count-lines section)))
+    (assert (eq (bp-buffer (interval-end-bp buffer)) buffer))
+    (assert (eq (bp-buffer (interval-start-bp buffer)) buffer))
+    (assert (moving-bp-p (interval-end-bp buffer)))
+    (assert (not (moving-bp-p (interval-start-bp buffer))))))
 
-(define-test buffer-change-test
-  ; -=- buffer-modified? -=-
-  ; --- Test for <non-file-buffer>, <file-buffer> and
-  ; <special-purpose-buffer>
+(defun buffer-change-test ()
+  ; Save one section shared by two file views and reopen it from disk.
+  (uiop:with-temporary-file (:stream stream :pathname pathname :type "txt" :external-format :utf-8)
+    (write-string "first" stream)
+    :close-stream
+    (let* ((buffer (open-file-buffer pathname))
+           (container (buffer-source-container buffer))
+           (view (make-buffer :container container)))
+      (insert! (interval-end-bp view) (format nil "~%second"))
+      (check-buffer buffer (format nil "first~%second"))
+      (save-buffer buffer)
+      (assert (not (or (buffer-modified-p buffer) (buffer-modified-p view))))
+      (check-buffer (open-file-buffer pathname) (format nil "first~%second"))
+      (undo! buffer)
+      (check-buffer view "first")
+      (assert (and (buffer-modified-p buffer) (buffer-modified-p view)))
+      (redo! view)
+      (assert (not (or (buffer-modified-p buffer) (buffer-modified-p view)))))))
 
-  ; -=- note-buffer-changed -=-
-  ; --- Test for <file-buffer> (for now).
+(defun buffer-backup-test ()
+  (uiop:with-temporary-file (:stream stream :pathname pathname :type "txt" :external-format :utf-8)
+    (write-string "original" stream)
+    :close-stream
+    (let ((buffer (open-file-buffer pathname))
+          (backup (cluim.deuce::backup-file-pathname pathname)))
+      (unwind-protect
+           (progn
+             (replace-interval! buffer "revised")
+             (save-buffer buffer :backup t)
+             (assert (string= "original" (uiop:read-file-string backup)))
+             (assert (string= "revised" (uiop:read-file-string pathname)))
+             (replace-interval! buffer "next edit")
+             (with-open-file (external pathname :direction :output :if-exists :supersede)
+               (write-string "external edit" external))
+             (expect-error (save-buffer buffer :backup t))
+             (assert (string= "original" (uiop:read-file-string backup)))
+             (assert (buffer-modified-p buffer)))
+        (uiop:delete-file-if-exists backup)))))
 
-  ; -=- revert-buffer -=-
-  ; -=- sectionize-buffer -=-
-  ; -=- save-buffer -=-
-  ; -=- save-buffer-as (on <basic-buffer>, <pathname>) -=-
-  ; -=- kill-buffer -=-
-)
+(defun test-save-as-mode ()
+  (uiop:with-temporary-file (:stream stream :pathname pathname :type "xml")
+    (write-string "fixture" stream)
+    :close-stream
+    (let ((buffer (make-buffer :text "<root/>")))
+      (assert (typep (buffer-major-mode buffer) 'fundamental-mode))
+      (save-buffer-as buffer pathname :overwrite t)
+      (assert (typep (buffer-major-mode buffer) 'xml-mode))
+      (assert (not (buffer-modified-p buffer)))
+      (assert (string= "<root/>" (uiop:read-file-string pathname))))))
 
+(defun buffer-structure-test ()
+  (let* ((sections (section-fixture))
+         (buffer (make-buffer :sections sections))
+         (other (make-empty-buffer)))
+    (check-buffer-nodes buffer sections)
+    (dolist (section sections)
+      (assert (buffer-contains-section-p buffer section))
+      (assert (not (buffer-contains-section-p other section))))
+    (assert (not (buffer-contains-section-p buffer (node-section (buffer-start-node other)))))
+    ; -=- {add-remove}-node!
+    (destructuring-bind (first middle last) (copy-list (buffer-nodes buffer))
+      (remove-node! buffer last)
+      (assert (null (node-buffer last)))
+      (check-buffer-nodes buffer (subseq sections 0 2))
+      (expect-error (remove-node! buffer last))
+      (remove-node! buffer first)
+      (check-buffer-nodes buffer (list (second sections)))
+      (add-node! buffer first :after :start)
+      (check-buffer-nodes buffer (subseq sections 0 2))
+      (expect-error (add-node! buffer first))
+      (add-node! buffer last)
+      (check-buffer-nodes buffer sections)
+      (remove-node! buffer middle)
+      (check-buffer-nodes buffer (list (first sections) (third sections)))
+      (add-node! buffer middle :after first)
+      (check-buffer-nodes buffer sections)
+      (check-buffer buffer (fixture))
+      (expect-error (add-node! buffer (make-section-node (second sections)))))))
 
-(define-test buffer-structure-test
-  (reset-testing-buffer-state)
-  (let ((buffer (make-empty-buffer <non-file-buffer>))))
-  (let ((section (node-section (buffer-start-node buffer)))))
-  (dynamic-bind (equal *buffer* buffer)
-
-    (funcall ; -=- buffer-contains-section?
-    ; ... on <non-file-buffer> (effectively on <basic-buffer>)
-    check-true
-      "Non-file buffer contains own section"
-       (buffer-contains-section? buffer section))
-    (check-false
-      "Non-file buffer does NOT contain file buffer section"
-       (buffer-contains-section? buffer *section2*))
-
-    (funcall ; ... on <file-buffer>
-    check-true
-      "File buffer contains own section"
-       (buffer-contains-section? *testing-buffer* *section2*))
-    (check-false
-      "File buffer does NOT contain non-file buffer section"
-       (buffer-contains-section? *testing-buffer* section))
-
-    ; ... on <testing-special-purpose-buffer>?  [No applicable method.]
-
-
-#|
-[---*** Not exported from deuce-internals!]
-    // -=- section-less? -=-
-    check-true
-      ("section 1 is \"less than\" section 2",
-       section-less?(*section1*, *section2*));
-    check-true
-      ("section 2 is \"less than\" section 2",
-       section-less?(*section2*, *section2*));
-    check-false
-      ("section 3 is NOT \"less than\" section 2",
-       section-less?(*section3*, *section2*));
-|#
-
-#|
-[---*** Not exported from deuce-internals!]
-    // -=- line-less? -=-
-    // ... within one section
-    check-true
-      ("line 1, section 1 is \"less than\" line 2, section 1",
-       line-less?(*line1-1*, *line1-2*));
-    check-true
-      ("line 2, section 1 is \"less than\" line 2, section 1",
-       line-less?(*line1-2*, *line1-2*));
-    check-false
-      ("line 3, section 1 is NOT \"less than\" line 2, section 1",
-       line-less?(*line1-3*, *line1-2*));
-
-    // ... across sections
-    check-true
-      ("line 1, section 1 is \"less than\" line 1, section 2",
-       section-less?(*line1-1*, *line2-1*));
-    check-false
-      ("line 1, section 3 is NOT \"less than\" line 1, section 2",
-       section-less?(*line3-1*, *line2-1*));
-
-    // -=- line-{next,previous}-in-buffer -=-
-    // ... at extremes of buffer
-    check-false
-      ("No line-previous-in-buffer at start of buffer",
-       line-previous-in-buffer(*line1-1*, *testing-buffer*));
-    check-equal
-      ("line-next-in-buffer at start of buffer",
-       line-next-in-buffer(*line1-1*, *testing-buffer*), *line1-2*);
-    check-equal
-      ("line-previous-in-buffer at end of buffer (also start of section)",
-       line-previous-in-buffer(*line3-1*, *testing-buffer*), *line2-1*);
-    check-false
-      ("No line-next-in-buffer at end of buffer",
-       line-next-in-buffer(*line3-1*, *testing-buffer*));
-
-    // ... at extremes of section (already done start of section)
-    check-equal
-      ("line-next-in-buffer at end of section",
-       line-next-in-buffer(*line1-3*, *testing-buffer*), *line2-1*);
-
-    // ... within section
-    check-equal
-      ("line-previous-in-buffer within section",
-       line-previous-in-buffer(*line1-2*, *testing-buffer*), *line1-1*);
-    check-equal
-      ("line-next-in-buffer within section",
-       line-next-in-buffer(*line1-2*, *testing-buffer*), *line1-3*);
-
-    // .. with non-standard skip-test
-    local
-      method skip-lines-in-section2 (line :: <line>)
-        line-section(line) ~== *section2*
-      end;
-    check-equal
-      ("line-previous-in-buffer with non-standard skip-test",
-       line-previous-in-buffer
-         (*line3-1*, *testing-buffer*, skip-test: skip-lines-in-section2),
-       *line1-3*);
-    check-equal
-      ("line-next-in-buffer with non-standard skip-test",
-       line-next-in-buffer
-         (*line1-3*, *testing-buffer*, skip-test: skip-lines-in-section2),
-       *line3-1*);
-
-    // .. for lines in NO buffer and/or node and/or section?
-|#
-
-#|
-[---*** Not exported from deuce-internals!]
-    // -=- section-node -=-
-    check-equal
-      ("section-node consistent for correct buffer",
-       node-section(section-node(*section2*)), *section2*);
-    check-equal
-      ("section-node #f for section not in buffer",
-       section-node(section), #f);
-|#
-
-    // -=- {add-remove}-node!
-    (local
-      (local-method check-nodes-in-buffer
-          ((nodes <vector>) #|of: <node>|#) (declare (dylan-results (okay? <boolean>)))
-        ; Check that the nodes in the sequence have their node-next and
-        ; node-previous pointers correct, given that they're supposed
-        ; to be connected in sequence order.  Check the
-        ; buffer-{start,end}-node.
-        (let ((start-node (buffer-start-node *testing-buffer*))))
-        (let ((end-node (buffer-end-node *testing-buffer*))))
-        (cond ((empty? nodes)
-          (not (or start-node end-node)))
-        (t
-          (let ((previous-node nil)) (declare (dylan-type previous-node (false-or <node>))))
-          (and (and (and (equal start-node (first nodes))
-            (every?
-                (lambda (node)
-                   (and (and (equal (node-previous node) previous-node)
-                     (or (not previous-node) (equal (node-next previous-node) node)))
-                     (setf previous-node node)) ; for side-effect!
-                 ) nodes))
-            (equal (node-next previous-node) nil))
-            (equal end-node previous-node))))))
-
-      (remove-node! *testing-buffer* *node3*)
-      (check-true
-        "Removed node 3 of 3 (end) from buffer"
-         (and (eq (node-buffer *node3*) nil)
-           (check-nodes-in-buffer (vector *node1* *node2*))))
-
-      (check-condition
-        "Trying to remove node 3 of 3 again (crashes)"
-         <error>
-         (remove-node! *testing-buffer* *node3*))
-
-      (remove-node! *testing-buffer* *node1*)
-      (check-true
-        "Removed node 1 of 3 (start) from buffer"
-         (and (eq (node-buffer *node1*) nil)
-           (check-nodes-in-buffer (vector *node2*))))
-
-      (add-node! *testing-buffer* *node1* :after :|start|)
-      (check-true
-        "Added node 1 of 3 to start of buffer"
-         (and (eq (node-buffer *node1*) *testing-buffer*)
-           (check-nodes-in-buffer (vector *node1* *node2*))))
-
-      (check-condition
-        "Trying to add node 1 of 3 again (crashes)"
-         <error>
-         (add-node! *testing-buffer* *node1*))
-
-      (add-node! *testing-buffer* *node3* :after :|end|)
-      (check-true
-        "Added node 3 of 3 to end of buffer"
-         (and (eq (node-buffer *node3*) *testing-buffer*)
-           (check-nodes-in-buffer (vector *node1* *node2* *node3*))))
-
-      (remove-node! *testing-buffer* *node2*)
-      (check-true
-        "Removed node 2 of 3 (middle) from buffer"
-         (and (eq (node-buffer *node2*) nil)
-           (check-nodes-in-buffer (vector *node1* *node3*))))
-
-      (add-node! *testing-buffer* *node2* :after *node1*)
-      (check-true
-        "Added node 2 of 3 to middle of buffer"
-         (and (eq (node-buffer *node2*) *testing-buffer*)
-           (check-nodes-in-buffer (vector *node1* *node2* *node3*))))))
-
-(define-test buffer-characters-test
-  (funcall ; -=- do-lines -=-
-  ; [Not complicated, so not urgent to test.]
-
-  ; -=- as(<string>, ...) -=-
-  reset-testing-buffer-state)
-  (dynamic-bind (equal *buffer* *testing-buffer*)
-    (check-equal
-      "(file) buffer as <string>"
-       (as <string> *testing-buffer*)
-       "Line 1
-Line 2
-Line 3
-Line 4
-Line 5"))
-
-  ; -=- count-lines -=-
-  ; ... over nodes with sections and nodes without.
-)
+(defun buffer-characters-test ()
+  (let* ((sections (section-fixture))
+         (buffer (make-buffer :sections sections))
+         (view (make-buffer :sections (rest sections))))
+    (check-buffer buffer (fixture))
+    (assert (= 5 (count-lines buffer)))
+    (assert (section-less-p buffer (first sections) (third sections)))
+    (assert (null (section-less-p view (first sections) (third sections))))
+    (assert (line-less-p buffer (buffer-line view 0) (buffer-line buffer 4)))
+    (assert (eq (buffer-line view 1) (line-next-in-buffer (buffer-line buffer 3) view)))
+    (assert (eq (buffer-line buffer 2) (line-previous-in-buffer (buffer-line view 0) buffer)))
+    (assert (null (line-next-in-buffer (buffer-line buffer 3) view :skip-test (constantly t))))
+    (replace-interval! (sixth (fixture-intervals buffer)) "X")
+    (check-buffer buffer (format nil "Line 1~%Line 2~%LiXe 5"))
+    ;; Only the shared portions of the replacement are applied in the view.
+    (check-buffer view "e 5")
+    (undo! view)
+    (check-buffer buffer (fixture))
+    (check-buffer view (format nil "Line 4~%Line 5"))
+    (redo! buffer)
+    (check-buffer view "e 5")))
 
 
-(define-suite buffer-suite
-  test buffer-creation-test
-  test buffer-change-test
-  test buffer-structure-test
-  test buffer-characters-test)
+(defun buffer-source-sections-test ()
+  (let* ((header (format nil "Module: example~%~%"))
+         (first (format nil "define constant one = 1;~%"))
+         (second (format nil "define constant two = 2;~%")))
+    (uiop:with-temporary-file (:stream stream :pathname pathname :type "dylan")
+      (write-string (concatenate 'string header first second) stream)
+      :close-stream
+      (let* ((editor (make-editor))
+             (buffer (compute-file-signatures pathname editor))
+             (container (buffer-source-container buffer))
+             (sections (container-sections container)))
+        (assert (eq buffer (visit-file editor pathname)))
+        (assert (string= "example" (dylan-module-name buffer)))
+        (assert (equal (list header first second) (mapcar #'section-text sections)))
+        (assert (equal '(nil "one" "two") (mapcar #'node-definition-name (buffer-nodes buffer))))
+        (let ((view (make-definition-view (line-start (buffer-line buffer 3)))))
+          (assert (typep (buffer-start-node view) 'dylan-definition-node))
+          (assert (string= second (interval-text (definition-interval (buffer-start-node view)))))
+          (assert (bp= (line-start (buffer-line buffer 3)) (source-home-point (interval-start-bp view))))
+          (let ((point (buffer-search (interval-start-bp view) "two")))
+            (replace-interval! (make-interval point
+                                              (move-over-characters (copy-bp point :moving nil) 3))
+                               "second"))
+          (assert (string= "second" (node-definition-name (buffer-end-node buffer))))
+          (assert (equal (list (buffer-pathname buffer)) (save-shared-buffer-sources view)))
+          (assert (not (buffer-modified-p view)))
+          (assert (search "define constant second" (buffer-text (open-file-buffer pathname))))
+          (with-open-file (output pathname :direction :output :if-exists :supersede)
+            (write-string (concatenate 'string header first second) output))
+          (revert-buffer buffer)
+          (assert (string= "two" (node-definition-name (buffer-start-node view))))
+          (assert (string= second (buffer-text view)))
+          (assert (equal sections (container-sections container)))
+          (assert (not (buffer-modified-p buffer))))))))
 
-#|
+(defun source-mode-section-types-test ()
+  (uiop:with-temporary-file (:stream stream :pathname pathname :type "xml")
+    (write-line "<?xml version='1.0'?>" stream)
+    (write-string "<root/>" stream)
+    :close-stream
+    (let ((buffer (open-file-buffer pathname)))
+      (assert (typep (buffer-start-node buffer) 'xml-header-node))
+      (assert (typep (buffer-end-node buffer) 'xml-node))
+      (assert (string= "<root/>" (interval-text (buffer-end-node buffer))))))
+  (uiop:with-temporary-file (:stream stream :pathname pathname :type "dylan")
+    (write-line "define method test (a, b::false-or(<integer>), c == 42, #rest args)" stream)
+    (write-line "end method;" stream)
+    (write-line "begin" stream)
+    (write-string "end;" stream)
+    :close-stream
+    (let* ((buffer (open-file-buffer pathname))
+           (signature (node-definition-signature (buffer-start-node buffer))))
+      (assert (string= "method" (dylan-signature-type signature)))
+      (assert (string= "test" (dylan-signature-name signature)))
+      (assert (equal '("<object>" "false-or(<integer>)" "singleton(42)") (dylan-signature-parameters signature)))
+      (assert (string= "top-level-form" (node-definition-type (buffer-end-node buffer)))))))
 
-Things to test ...
+(defun test-resectioning ()
+  (let* ((header (format nil "Module: example~%~%"))
+         (first (format nil "define constant one = 1;~%"))
+         (second (format nil "// Describe two.~%define constant two = 2;~%"))
+         (original (concatenate 'string header first))
+         (edited (concatenate 'string original second)))
+    (uiop:with-temporary-file (:stream stream :pathname pathname :type "dylan")
+      (write-string original stream)
+      :close-stream
+      (let* ((buffer (open-file-buffer pathname))
+             (container (buffer-source-container buffer))
+             (node (buffer-end-node buffer))
+             (view (make-definition-view (interval-start-bp node))))
+        (insert! (interval-end-bp view) second)
+        (let ((point (copy-bp (buffer-search (interval-start-bp view) "two") :moving t)))
+          (assert (resection-buffer buffer))
+          (check-buffer buffer edited)
+          (check-buffer view (concatenate 'string first second))
+          (assert (eq node (second (buffer-nodes buffer))))
+          (assert (equal (list header first second) (mapcar #'section-text (container-sections container))))
+          (assert (eq (node-section (buffer-end-node buffer)) (node-section (bp-node point))))
+          (assert (not (resection-buffer buffer)))
+          (let* ((late (make-definition-view (interval-start-bp (buffer-end-node buffer))))
+                 (late-point (copy-bp (buffer-search (interval-start-bp late) "two") :moving t)))
+            (assert (undo! view))
+            (check-buffer late (concatenate 'string first second))
+            (assert (char= #\t (bp-character late-point)))
+            (assert (undo! buffer))
+            (check-buffer buffer original)
+            (assert (redo! view))
+            (let ((match (buffer-search (interval-end-bp late) "two" :reverse t)))
+              (move-bp! late-point (bp-line match) (bp-index match)))
+            (assert (redo! buffer))
+            (check-buffer late second)
+            (assert (bp= (source-home-point late-point)
+                         (buffer-search (interval-end-bp buffer) "two" :reverse t)))
+            (mark-buffer-saved buffer)
+            (assert (undo! buffer))
+            (assert (not (buffer-modified-p buffer)))
+            (assert (redo! buffer))
+            (assert (not (buffer-modified-p buffer)))))))))
 
-buffer-name[-setter]
-buffer-{start,end}-node[-setter]
-buffer-read-only?[-setter]
-  Nothing to test -- they're just slots.
+(defun test-reload-source-layout ()
+  (let* ((first (format nil "define constant one = 1;~%"))
+         (middle (format nil "define constant two = 2;~%"))
+         (last (format nil "define constant three = 3;~%"))
+         (revised (concatenate 'string middle first last)))
+    (uiop:with-temporary-file (:stream stream :pathname pathname :type "dylan")
+      (write-string (concatenate 'string first last) stream)
+      :close-stream
+      (let* ((buffer (open-file-buffer pathname))
+             (first-node (buffer-start-node buffer))
+             (last-node (buffer-end-node buffer))
+             (view (make-definition-view (interval-start-bp first-node)))
+             (point (copy-bp (buffer-search (interval-start-bp view) "one") :moving t)))
+        (with-open-file (output pathname :direction :output :if-exists :supersede)
+          (write-string revised output))
+        (revert-buffer buffer)
+        (check-buffer buffer revised)
+        (check-buffer view first)
+        (assert (eq first-node (second (buffer-nodes buffer))))
+        (assert (eq last-node (buffer-end-node buffer)))
+        (assert (char= #\o (bp-character point)))
+        (assert (not (buffer-modified-p buffer)))
+        (with-open-file (output pathname :direction :output :if-exists :supersede)
+          (write-string last output))
+        (revert-buffer buffer)
+        (check-buffer buffer last)
+        (check-buffer view "")
+        (assert (eq (buffer-start-node buffer) last-node))
+        (assert (not (buffer-modified-p buffer)))))))
 
-method on initialize for <basic-buffer>
-  [Not too urgent for testing: Check buffers are always in
-    title-string order (case insensitive?) for an editor, when they're
-    newly created.]
-method on initialize for <file-buffer-mixin>
-  [Not important for testing: Check name is correct.]
-  [What about names for container-less buffers?]
+(defun test-shared-view-save-as ()
+  (let ((text (format nil "define constant one = 1;~%")))
+    (uiop:with-temporary-file (:stream stream :pathname pathname :type "dylan")
+      (write-string text stream)
+      :close-stream
+      (let* ((editor (make-editor)) (buffer (visit-file editor pathname))
+             (view (add-buffer editor (make-definition-view (interval-start-bp buffer)))))
+        (remove-buffer editor buffer)
+        (assert (eq buffer (visit-file editor pathname)))
+        (uiop:with-temporary-file (:pathname target :type "dylan")
+          (multiple-value-bind (saved copy) (save-buffer-as view target :overwrite t)
+            (assert (equal (buffer-pathname copy) saved))
+            (assert (typep (buffer-start-node copy) 'dylan-definition-node))
+            (assert (not (buffer-source-container view)))
+            (assert (not (buffer-contains-section-p copy (node-section (buffer-start-node view)))))
+            (insert! (interval-end-bp copy) "!")
+            (check-buffer view text)
+            (assert (string= text (uiop:read-file-string target)))
+            (expect-error (save-buffer-as view pathname :overwrite t))))))))
 
-[Check handling of *buffer* -- make sure it _is_ always in sync as
-  claimed.]
+(defun test-generated-definition-view ()
+  (let* ((sections (section-fixture))
+         (source (make-buffer :sections sections))
+         (visible (rest sections))
+         (view (make-definition-browsing-buffer :sample (lambda (definition)
+                                                           (assert (eq definition :sample))
+                                                           visible)
+                                                :name-key #'string-capitalize))
+         (point (copy-bp (line-start (buffer-line view 0)) :moving t)))
+    (assert (string= "Sample" (buffer-name view)))
+    (setf visible (list (second sections)))
+    (refresh-definition-browsing-buffer view)
+    (assert (bp= point (interval-start-bp view)))
+    (assert (string= (section-text (second sections)) (buffer-text view)))
+    (insert! point "changed ")
+    (assert (search "changed " (buffer-text source)))
+    (assert (undo! view))
+    (check-buffer source (fixture))))
 
-methods on interval-{start,end}-bp for <basic-buffer>
-  Check on buffers with 0, 1, 2, and n nodes.
-  [Not worth testing this.  If anything is wrong, it's probably in
-    "node surgery" elsewhere, or in interval-{start-end}-bp on
-    <node>.]
-
-buffer-major-mode[-setter]
-buffer-minor-modes[-setter]
-  Nothing to test, they're just slots.
-  [But we'll need these to check results after "mode surgery" (yes,
-    that's 'M' for "Mouse")].
-
-buffer-modified?[-setter]
-note-buffer-changed
-  for <basic-buffer>
-    Noting buffers as changed has no effect -- can't check.
-  for <non-file-buffer-mixin>
-    [Not worth checking: that buffers are seen as modified iff
-      non-empty?]
-  for <file-buffer-mixin>
-    Check that buffers are seen as modified iff changed since last save.
-    Check that buffers noted as changed are seen as modified, when
-      they weren't before the noting.
-  for <special-purpose-buffer-mixin>
-    Nothing to test, it's just a slot, and note-... just assigns it #t.
-
-revert-buffer
-  for <basic-buffer>
-    should just error.
-  for <file-buffer-mixin>
-    ---*** TO DO
-    Check return value.
-
-sectionize-buffer
-  Check that hard-sectioned buffers aren't modified.
-  Nothing else worth testing -- depends on major mode's method.
-
-save-buffer
-  for <basic-buffer>
-    does nothing.
-  for <file-buffer-mixin>
-    ---*** TO DO
-    Check return value.
-
-save-buffer-as (on <basic-buffer>, <pathname>)
-  [Maybe needs to handle different file types/formats?]
-  Save file to a (randomly-generated?) <pathname>, then read it back
-    in to a <string> and compare that with "as(<string>, ...)" on the
-    buffer.
-  Check behaviour for existing files (writable and read-only) and for
-    <pathnames> pointing to non-existent directories.
-  Check return value.
-
-kill-buffer
-  for <basic-buffer>
-  for <file-buffer-mixin>
-  ---*** TO DO
-
-buffer-has-hard-sections? (on <[non-]file-buffer-mixin>)
-  Check for each class of buffer.
-
-buffer-contains-section? (on <basic-buffer> and <file-buffer-mixin>)
-  Check for each class of buffer, for contained and not.
-
-make-empty-buffer [default name should be "Unnamed[ /n/]"?]
-  [Check that this sets everything up right.  If the node/section/line
-    structure is broken here, we're really in trouble!]
-  [What is the intended use of the "with-keywords-removed"?]
-  Check that node's start-bp is non-moving and end-bp is moving.
-  Just use "as(<string>, ...)" on buffer as a quick structure check?
-
-pathname->buffer-name
-file-buffer? (Check for each class of buffer.)
-buffer-pathname[-setter]
-  [<file-buffer-mixin> has a getter but no setter!  There are no other
-    methods.  A: What would the setter do?  Rename source container?
-    Add a new one?  Maybe add one when we decide.]
-  ---*** TO DO
-
-special-purpose-buffer?
-  Check for each class of buffer.
-
-method on do-lines for <basic-buffer>
-  [Not complicated, so not urgent to test.]
-  Check with some "accumulator" function.
-  Check the use of skip-test; and of from-end?.
-  Check for the start, end, middle or all nodes having no/some/all
-    lines satisfying the skip-test.
-  Check for empty, single-node and multi-node buffers.
-
-method on as(<string>, ...) for <basic-buffer>
-  Just test that contents are as expected for one example.
-
-method on count-lines for <basic-buffer>
-  Hardly worth testing.
-  [What about nodes with lines but no section?]
-
-line-{next,previous}-in-buffer
-  Check at {end,middle,start} of {buffer,section}.
-  Check use of skip-test.
-  Check for real <buffer> and for "buffer == #f".
-  Check for lines which are in a section in a node in a buffer,
-    lines which are in a section in a node in NO buffer,
-    lines which are in a section in NO node,
-    lines which are in NO section.
-
-line-less?
-  [---*** Not exported from deuce-internals!]
-  [This gives "<=" behaviour, not "<"; is this intended?  A: It's
-    intended but it may not be right.]
-  Check for same line, different (<,>) lines in same section, and
-    different (<,>) lines in different sections.
-
-section-less?
-  [---*** Not exported from deuce-internals!]
-  [This gives "<=" behaviour, not "<"; is this intended?  A: It's
-    intended but it may not be right.]
-  Check for same section, and different (<,>) sections.
-
-section-node [Use "any?"?  Maybe less efficient?]
-  [---*** Not exported from deuce-internals!]
-  Check result using node-section for consistency.
-  Check for sections in and not in the supplied buffer.
-
-line-node
-bp-node
-  Hardly worth testing.
-
-add-node! [this is a single method with an implicit GF]
-  Check for adding "after:" {#f, #start, first node}, {#end,
-    last-node} and some intermediate node.  (Maybe use "as(<string>,
-    ...)" to check results?  Or walk node list directly?)
-  Check buffer-{start,end}-node before and after.
-
-remove-node! [this is a single method with an implicit GF]
-  Check for removing first, last, and intermediate nodes.  (Maybe use
-    "as(<string>, ...)" to check results?  Or walk node list directly?)
-  Check buffer-{start,end}-node before and after.
-
-|#
+(defun test-source-header-traversal ()
+  (uiop:with-temporary-file (:stream stream :pathname pathname :type "dylan")
+    (write-string (format nil "Module: example~%~%define constant example = 1;") stream)
+    :close-stream
+    (let* ((buffer (open-file-buffer pathname))
+           (container (buffer-source-container buffer))
+           (header (node-section (buffer-start-node buffer)))
+           (text (node-section (buffer-end-node buffer)))
+           (skip (lambda (line) (eq header (line-section line)))))
+      (assert (= 1 (count-lines buffer :skip-test skip)))
+      (assert (eq text (line-section (line-next-in-buffer (buffer-line buffer 0) buffer :skip-test skip))))
+      (assert (eq buffer (container-home-buffer container)))
+      (setf (buffer-read-only-p buffer) t)
+      (assert (container-read-only-p container))
+      (assert (not (container-modified-p container))))))

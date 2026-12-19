@@ -7,71 +7,76 @@
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
 ;/ Basic gesture support
 
-(defconstant %button_base 8 (declare (dylan-type %button_base <integer>)))
-(defconstant $left-button (ash 1 (+ %button_base 0)) (declare (dylan-type $left-button <integer>)))
-(defconstant $middle-button (ash 1 (+ %button_base 1)) (declare (dylan-type $middle-button <integer>)))
-(defconstant $right-button (ash 1 (+ %button_base 2)) (declare (dylan-type $right-button <integer>)))
+(in-package #:cluim)
+
+(export '(+left-button+ +middle-button+ +right-button+ +pointer-buttons+
+          button-index button-index-name +meta-key+ +super-key+ +hyper-key+
+          +option-key+ +altgr-key+ +capslock-key+ +bucky-keys+ +modifier-keys+
+          modifier-key-index modifier-key-index-name make-modifier-state
+          gesture keyboard-gesture pointer-gesture make-gesture gesture-character
+          gesture-keysym gesture-modifier-state gesture-button standard-char->keysym
+          gesture-equal event-matches-gesture-p modifier-state-matches-gesture-p))
+
+(defconstant %button_base 8)
+(defconstant +left-button+ (ash 1 (+ %button_base 0)))
+(defconstant +middle-button+ (ash 1 (+ %button_base 1)))
+(defconstant +right-button+ (ash 1 (+ %button_base 2)))
 
 ; The order of this must match the values above
-(defconstant $pointer-buttons (vector :|left| :|middle| :|right|) (declare (dylan-type $pointer-buttons <simple-object-vector>)))
+(defparameter +pointer-buttons+ #(:left :middle :right))
 
 ; Button indices are 0, 1, or 2
-(defun button-index
-    (name) (declare (dylan-modifiers inline)) (declare (dylan-results (index (false-or <integer>))))
-  (position $pointer-buttons name))
+(defun button-index (name)
+  (position name +pointer-buttons+))
 
-(defun button-index-name
-    ((index <integer>)) (declare (dylan-modifiers inline)) (declare (dylan-results name))
-  (aref $pointer-buttons index))
+(defun button-index-name (index)
+  (aref +pointer-buttons+ index))
 
+;; Native and synthetic CL events use one-based button numbers. DUIM
+;; gestures and pointer state use masks. Accept either at this boundary.
+(defun button-mask (button)
+  (let ((index (button-index button)))
+    (cond (index (ash 1 (+ %button_base index)))
+          ((typep button '(integer 1 5)) (ash 1 (+ %button_base (1- button))))
+          (t button))))
 
-(defconstant %modifier_base 0 (declare (dylan-type %modifier_base <integer>)))
-(defconstant $shift-key (ash 1 (+ %modifier_base 0)) (declare (dylan-type $shift-key <integer>)))
-(defconstant $control-key (ash 1 (+ %modifier_base 1)) (declare (dylan-type $control-key <integer>)))
-(defconstant $meta-key (ash 1 (+ %modifier_base 2)) (declare (dylan-type $meta-key <integer>)))
-(defconstant $super-key (ash 1 (+ %modifier_base 3)) (declare (dylan-type $super-key <integer>)))
-(defconstant $hyper-key (ash 1 (+ %modifier_base 4)) (declare (dylan-type $hyper-key <integer>)))
+(defconstant %modifier_base 0)
+;; +SHIFT-KEY+, +CONTROL-KEY+ and +ALT-KEY+ belong to the event API.
+(defconstant +meta-key+ +alt-key+)
+(defconstant +super-key+ (ash 1 (+ %modifier_base 3)))
+(defconstant +hyper-key+ (ash 1 (+ %modifier_base 4)))
 
-(defconstant $bucky-keys (logior $control-key $meta-key $super-key $hyper-key) (declare (dylan-type $bucky-keys <integer>)))
+(defconstant +bucky-keys+ (logior +control-key+ +meta-key+ +super-key+ +hyper-key+))
 
-(defconstant $alt-key $meta-key (declare (dylan-type $alt-key <integer>)))
-(defconstant $option-key $super-key (declare (dylan-type $option-key <integer>)))
+(defconstant +option-key+ +super-key+)
 
 ; One more magic key for Windows, which shifts to an alternate set
 ; of characters on the keyboard
-(defconstant $altgr-key (ash 1 (+ %modifier_base 5)) (declare (dylan-type $altgr-key <integer>)))
-(defconstant $capslock-key (ash 1 (+ %modifier_base 6)) (declare (dylan-type $capslock-key <integer>)))
+(defconstant +altgr-key+ (ash 1 (+ %modifier_base 5)))
+(defconstant +capslock-key+ (ash 1 (+ %modifier_base 6)))
 
 ; The order of this must match the values above
 ; #"alt" and #"option" are handled as special cases below
-(defconstant $modifier-keys (vector :|shift| :|control| :|meta| :|super| :|hyper|) (declare (dylan-type $modifier-keys <simple-object-vector>)))
+(defparameter +modifier-keys+ #(:shift :control :meta :super :hyper))
 
 ; Modifier key indices are 0, 1, 2, 3, or 4
-(defun modifier-key-index
-    (name) (declare (dylan-modifiers inline)) (declare (dylan-results (index (false-or <integer>))))
-  (or (or (position $modifier-keys name)
-  (and (eq name :|alt|) (position $modifier-keys :|meta|)))
-  (and (eq name :|option|) (position $modifier-keys :|super|))))
+(defun modifier-key-index (name)
+  (position (case name (:alt :meta) (:option :super) (otherwise name))
+            +modifier-keys+))
 
-(defun modifier-key-index-name
-    ((index <integer>)) (declare (dylan-modifiers inline)) (declare (dylan-results name))
-  (aref $modifier-keys index))
+(defun modifier-key-index-name (index)
+  (aref +modifier-keys+ index))
 
 ; Modifier states can be compared with =
-(defun make-modifier-state
-    (&rest modifiers) (declare (dylan-results (state <integer>)))
-  (dynamic-extent modifiers)
-  (let ((state 0)))
-  (loop for name in modifiers do
-    (cond ((member? name (vector 1 2 4 8 16))
-      (setf state (logior state name)))
-    (t
-      (let ((bit (modifier-key-index name))))
-      (cond (bit
-        (setf state (logior state (ash 1 (+ %modifier_base bit)))))
-      (t
-        (error "%= is not a valid modifier key name" name))))))
-  state)
+(defun make-modifier-state (&rest modifiers)
+  (declare (dynamic-extent modifiers))
+  (let ((state 0))
+    (dolist (name modifiers state)
+      (let ((bit (modifier-key-index name)))
+        (setf state (logior state
+                            (cond (bit (ash 1 (+ %modifier_base bit)))
+                                  ((member name '(1 2 4 8 16)) name)
+                                  (t (error "~S is not a valid modifier key name" name)))))))))
 
 
 ;/ Higher level gesture support
@@ -80,212 +85,145 @@
 ; against lower level events.  For example the gesture $left-button + $shift-key
 ; will match a pointer button event on the left-hand button while the shift
 ; key is held down.
-(define-protocol-class gesture <object>)
+(defclass gesture () ())
+(defun gesture-p (object) (typep object 'gesture))
+(defgeneric gesture-keysym (gesture))
+(defgeneric gesture-modifier-state (gesture))
+(defgeneric gesture-character (gesture))
+(defgeneric gesture-button (gesture))
 
 
 ;/ Keyboard gestures
 
-(defclass <keyboard-gesture> (<gesture>) ((dylan-slot
-  sealed constant slot gesture-keysym :: <symbol> ,
-    :required-init-keyword :keysym) (dylan-slot
-  sealed constant slot gesture-modifier-state :: <integer> ,
-    :required-init-keyword :modifier-state)) (declare (dylan-modifiers sealed)))
-
-(define-domain make sealed singleton (<keyboard-gesture>))
-(define-domain initialize sealed <keyboard-gesture>)
+(defclass keyboard-gesture (gesture)
+  ((keysym :reader gesture-keysym :type symbol
+           :initarg :keysym :initform (error "Missing :keysym"))
+   (modifier-state :reader gesture-modifier-state :type integer
+                   :initarg :modifier-state :initform (error "Missing :modifier-state"))))
 
 ; Mapping between standard characters and keysyms
-(defconstant $standard-char-keysyms (make <vector> :size 128) (declare (dylan-type $standard-char-keysyms <simple-object-vector>)))
+(defparameter +standard-char-keysyms+ (make-array 128 :initial-element nil))
 
 (progn
-  (loop for ch :: <integer> from 33 below 127 do
+  (loop for ch from 33 below 127 do
     ; Each string must be unique, because 'as(<symbol>, ...)'
     ; doesn't copy the string as it creates the symbol
-    (let ((string (make <byte-string> :size 1 :fill (as <character> ch)))))
-    (setf (aref $standard-char-keysyms ch) (as <symbol> string)))
-  (setf (aref $standard-char-keysyms (as <integer> #\Space)) :|space|)
-  (setf (aref $standard-char-keysyms (as <integer> #\Tab)) :|tab|)
-  (setf (aref $standard-char-keysyms (as <integer> #\Backspace)) :|backspace|)
-  (setf (aref $standard-char-keysyms (as <integer> #\Newline)) :|newline|)
-  (setf (aref $standard-char-keysyms (as <integer> #\Return)) :|return|)
-  (setf (aref $standard-char-keysyms (as <integer> #\Page)) :|form|)
-  (setf (aref $standard-char-keysyms (as <integer> #\\e)) :|escape|)
-  (setf (aref $standard-char-keysyms (as <integer> #\Null)) :|null|)
-  (setf (aref $standard-char-keysyms 127) :|delete|)        ; formerly #"rubout"
-)
+    (let ((string (string (char-upcase (code-char ch)))))
+      (setf (aref +standard-char-keysyms+ ch) (intern string :keyword))))
+  (setf (aref +standard-char-keysyms+ (char-code #\Space)) :space
+        (aref +standard-char-keysyms+ (char-code #\Tab)) :tab
+        (aref +standard-char-keysyms+ (char-code #\Backspace)) :backspace
+        (aref +standard-char-keysyms+ (char-code #\Newline)) :newline
+        (aref +standard-char-keysyms+ (char-code #\Return)) :return
+        (aref +standard-char-keysyms+ (char-code #\Page)) :form
+        (aref +standard-char-keysyms+ 27) :escape
+        (aref +standard-char-keysyms+ 0) :null
+        (aref +standard-char-keysyms+ 127) :delete))        ; formerly #"rubout"
 
-(defun standard-char->keysym
-    ((char <character>)) (declare (dylan-modifiers inline)) (declare (dylan-results (keysym (false-or <symbol>))))
-  (let ((code (as <integer> char))))
-  (and (and (<= 0 code) (<= code 127)) (aref $standard-char-keysyms code)))
+(defun standard-char->keysym (char)
+  (let ((code (char-code char)))
+    (and (<= 0 code 127) (aref +standard-char-keysyms+ code))))
 
-(defmethod gesture-character
-    ((gesture <keyboard-gesture>)) (declare (dylan-results (char (false-or <character>))))
-  (let ((code (position $standard-char-keysyms (gesture-keysym gesture)))))
-  (when code
-    (let ((char (as <character> code))))
-    (cond ((alpha-char? char)
-      (cond ((zero? (logand (gesture-modifier-state gesture) $shift-key))
-        (as-lowercase char))
-      (t
-        (as-uppercase char))))
-    (t
-      char))))
+(defmethod gesture-character ((gesture keyboard-gesture))
+  (let ((code (position (gesture-keysym gesture) +standard-char-keysyms+)))
+    (when code
+      (let ((char (code-char code)))
+        (cond ((not (alpha-char-p char)) char)
+              ((zerop (logand (gesture-modifier-state gesture) +shift-key+))
+               (char-downcase char))
+              (t (char-upcase char)))))))
 
 
 ;/ Useful methods on characters
 
-(defmethod gesture-character
-    ((char <character>)) (declare (dylan-results (char (false-or <character>))))
+(defmethod gesture-character ((char character))
   char)
 
-(defmethod gesture-keysym
-    ((char <character>)) (declare (dylan-results (keysym (false-or <symbol>))))
+(defmethod gesture-keysym ((char character))
   (standard-char->keysym char))
 
-(defmethod gesture-modifier-state
-    ((char <character>)) (declare (dylan-results (modifier-state <integer>)))
-  (cond ((upper-case? char) $shift-key) (t 0)))
+(defmethod gesture-modifier-state ((char character))
+  (if (upper-case-p char) +shift-key+ 0))
 
 
 ;/ Pointer gestures
 
-(defclass <pointer-gesture> (<gesture>) ((dylan-slot
-  sealed constant slot gesture-button :: <integer> ,
-    :required-init-keyword :button) (dylan-slot
-  sealed constant slot gesture-modifier-state :: <integer> ,
-    :required-init-keyword :modifier-state)) (declare (dylan-modifiers sealed)))
-
-(define-domain make sealed singleton (<pointer-gesture>))
-(define-domain initialize sealed <pointer-gesture>)
+(defclass pointer-gesture (gesture)
+  ((button :reader gesture-button :type integer
+           :initarg :button :initform (error "Missing :button"))
+   (modifier-state :reader gesture-modifier-state :type integer
+                   :initarg :modifier-state :initform (error "Missing :modifier-state"))))
 
 
 ;/ Constructors
 
-(defparameter *gesture-table* (make <simple-vector> :size 32) (declare (dylan-type *gesture-table* <simple-object-vector>)))
+;; Include the two additional modifier bits, not just the first five.
+(defvar *gesture-table* (make-array 128 :initial-element nil))
 
 ; This interns gestures so that we can use == dispatch on them...
-(defmethod make
-    ((class (eql <gesture>)) &key keysym button modifiers (modifier-state 0)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (gesture <gesture>)))
-  (dylan-case
-    keysym =>
-      (make <keyboard-gesture>
-           :keysym keysym
-           :modifiers modifiers :modifier-state modifier-state)
-    button =>
-      (make <pointer-gesture>
-           :button button
-           :modifiers modifiers :modifier-state modifier-state)
-    otherwise =>
-      (error "You must supply one of 'keysym:' or 'button:'")))
-
-(defmethod make
-    ((class (eql <keyboard-gesture>)) &key keysym modifiers (modifier-state 0)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (gesture <keyboard-gesture>)))
-  (let ((modifier-state (cond (modifiers (apply make-modifier-state modifiers))
-      (t modifier-state)))))
-  (when (instance? keysym <character>)
-    (assert (standard-char? keysym)
-           "The character %s is not a standard character" keysym)
-    (when (upper-case? keysym)
-      (setf modifier-state (logior modifier-state $shift-key)))
-    (setf keysym (standard-char->keysym keysym)))
-  (let ((bucket (progn
-        (let ((bucket (aref *gesture-table* modifier-state))))
-        (unless bucket
-          (setf bucket (make <table>))
-          (setf (aref *gesture-table* modifier-state) bucket))
-        bucket))) (declare (dylan-type bucket <object-table>)))
-  (or (gethash bucket keysym)
-  (progn
-      (let ((gesture (next-method class
-                                :keysym keysym :modifier-state modifier-state))))
-      (setf (gethash bucket keysym) gesture)
-      gesture)))
-
-(defmethod make
-    ((class (eql <pointer-gesture>)) &key button modifiers (modifier-state 0)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (gesture <pointer-gesture>)))
-  (let ((modifier-state (cond (modifiers (apply make-modifier-state modifiers))
-      (t modifier-state)))))
-  (when (member? button $pointer-buttons)
-    (setf button (ash 1 (+ %button_base (button-index button)))))
-  (let ((bucket (progn
-        (let ((bucket (aref *gesture-table* modifier-state))))
-        (unless bucket
-          (setf bucket (make <table>))
-          (setf (aref *gesture-table* modifier-state) bucket))
-        bucket))) (declare (dylan-type bucket <object-table>)))
-  (or (gethash bucket button)
-  (progn
-      (let ((gesture (next-method class
-                                :button button :modifier-state modifier-state))))
-      (setf (gethash bucket button) gesture)
-      gesture)))
+(defun make-gesture (&key keysym button modifiers (modifier-state 0))
+  (when modifiers
+    (setf modifier-state (apply #'make-modifier-state (coerce modifiers 'list))))
+  (cond (keysym
+         (when (characterp keysym)
+           (when (upper-case-p keysym)
+             (setf modifier-state (logior modifier-state +shift-key+)))
+           (setf keysym (or (standard-char->keysym keysym)
+                            (error "The character ~S is not a standard character" keysym))))
+         (check-type keysym symbol))
+        (button
+         (setf button (button-mask button))
+         (check-type button integer))
+        (t (error "You must supply one of 'keysym:' or 'button:'")))
+  (check-type modifier-state (integer 0 127))
+  (let* ((key (or keysym button))
+         (bucket (or (aref *gesture-table* modifier-state)
+                     (setf (aref *gesture-table* modifier-state) (make-hash-table)))))
+    (or (gethash key bucket)
+        (setf (gethash key bucket)
+              (if keysym
+                  (make-instance 'keyboard-gesture :keysym keysym :modifier-state modifier-state)
+                  (make-instance 'pointer-gesture :button button :modifier-state modifier-state))))))
 
 
 ; Gesture comparisons
-(defgeneric gesture-equal
-    (gesture1 gesture2)) (=> true? :: <boolean>)
+(defgeneric gesture-equal (gesture1 gesture2))
 
-(defmethod =
-    ((g1 <gesture>) (g2 <gesture>)) (declare (dylan-results (true? <boolean>)))
-  (or (eq g1 g2)
-  (gesture-equal g1 g2)))
+(defmethod gesture-equal ((gesture1 gesture) (gesture2 gesture))
+  (eq gesture1 gesture2))
 
-(defmethod gesture-equal
-    ((gesture1 <gesture>) (gesture2 <gesture>)) (declare (dylan-results (true? <boolean>)))
-  nil)
+(defmethod gesture-equal ((gesture1 pointer-gesture) (gesture2 pointer-gesture))
+  (and (= (gesture-button gesture1) (gesture-button gesture2))
+       (= (gesture-modifier-state gesture1) (gesture-modifier-state gesture2))))
 
-(defmethod gesture-equal
-    ((gesture1 <pointer-gesture>) (gesture2 <pointer-gesture>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (true? <boolean>)))
-  (and (eq (gesture-button gesture1) (gesture-button gesture2))
-  (eq (gesture-modifier-state gesture1) (gesture-modifier-state gesture2))))
-
-(defmethod gesture-equal
-    ((gesture1 <keyboard-gesture>) (gesture2 <keyboard-gesture>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (true? <boolean>)))
+(defmethod gesture-equal ((gesture1 keyboard-gesture) (gesture2 keyboard-gesture))
   (and (eq (gesture-keysym gesture1) (gesture-keysym gesture2))
-  (eq (gesture-modifier-state gesture1) (gesture-modifier-state gesture2))))
+       (= (gesture-modifier-state gesture1) (gesture-modifier-state gesture2))))
 
 
 ; Gesture matching
-(defgeneric event-matches-gesture?
-    ((event <event>) (gesture (type-union <gesture> <character>))))
- (=> true? :: <boolean>)
+(defgeneric event-matches-gesture-p (event gesture))
 
-(defmethod event-matches-gesture?
-    ((event <event>) (gesture <gesture>)) (declare (dylan-results (true? <boolean>)))
+(defmethod event-matches-gesture-p ((event event) gesture)
+  (declare (ignore gesture))
   nil)
 
-(defmethod event-matches-gesture?
-    ((event <pointer-button-event>) (gesture <pointer-gesture>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (true? <boolean>)))
-  (and (eq (event-button event) (gesture-button gesture))
-  (eq (event-modifier-state event) (gesture-modifier-state gesture))))
+(defmethod event-matches-gesture-p ((event pointer-button-event) (gesture pointer-gesture))
+  (and (eql (button-mask (event-button event)) (gesture-button gesture))
+       (= (event-modifier-state event) (gesture-modifier-state gesture))))
 
-(defmethod event-matches-gesture?
-    ((event <keyboard-event>) (gesture <keyboard-gesture>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (true? <boolean>)))
+(defmethod event-matches-gesture-p ((event keyboard-event) (gesture keyboard-gesture))
   (and (eq (event-key-name event) (gesture-keysym gesture))
-  ;---*** This isn't quite right -- if the shift key is held down to
-  ;---*** get a shifted keysym, the two modifier states won't match
-  (eq (event-modifier-state event) (gesture-modifier-state gesture))))
+       ;---*** This isn't quite right -- if the shift key is held down to
+       ;---*** get a shifted keysym, the two modifier states won't match
+       (= (event-modifier-state event) (gesture-modifier-state gesture))))
 
-(defmethod event-matches-gesture?
-    ((event <keyboard-event>) (char <character>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (true? <boolean>)))
-  (and (equal (event-character event) char)
-  (eq (logand (event-modifier-state event) $bucky-keys) 0)))
+(defmethod event-matches-gesture-p ((event keyboard-event) (char character))
+  (and (eql (event-character event) char)
+       (zerop (logand (event-modifier-state event) +bucky-keys+))))
 
 
-(defgeneric modifier-state-matches-gesture?
-    ((modifier-state <integer>) (gesture <gesture>)))
- (=> true? :: <boolean>)
+(defgeneric modifier-state-matches-gesture-p (modifier-state gesture))
 
-(defmethod modifier-state-matches-gesture?
-    ((modifier-state <integer>) (gesture <pointer-gesture>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (true? <boolean>)))
-  (eq modifier-state (gesture-modifier-state gesture)))
+(defmethod modifier-state-matches-gesture-p ((modifier-state integer) (gesture pointer-gesture))
+  (= modifier-state (gesture-modifier-state gesture)))

@@ -5,30 +5,26 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+(in-package #:cluim.deuce)
+
 ;/ Fundamental mode
 
-(defclass <fundamental-mode> (<major-mode>) () (declare (dylan-modifiers open)))
+(defclass fundamental-mode (major-mode) ())
 
-(progn
-  (setf (gethash *keyword->major-mode* :|fundamental|) <fundamental-mode>))
+(register-major-mode :fundamental 'fundamental-mode)
 
-(defmethod mode-name
-    ((mode <fundamental-mode>)) (declare (dylan-results (name <byte-string>)))
+(defmethod mode-name ((mode fundamental-mode))
   "Fundamental")
 
 
 ;/ Text mode
 
-(defclass <text-mode> (<fundamental-mode>) () (declare (dylan-modifiers open)))
+(defclass text-mode (fundamental-mode) ())
 
-(progn
-  (setf (gethash *keyword->major-mode* :|text|) <text-mode>)
-  (setf (gethash *file-type->major-mode* :|text|) <text-mode>))
+(register-major-mode :text 'text-mode "text" "txt")
 
-(defmethod mode-name
-    ((mode <text-mode>)) (declare (dylan-results (name <byte-string>)))
+(defmethod mode-name ((mode text-mode))
   "Text")
 
-(defmethod source-file-type
-    ((mode <text-mode>)) (declare (dylan-results file-type))
-  :|text|)
+(defmethod source-file-type ((mode text-mode))
+  :text)

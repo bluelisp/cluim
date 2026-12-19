@@ -5,128 +5,82 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(defconstant $gadget-classes (make <table>))
-(defconstant $layout-classes (make <table>))
 
-(defclass <sheet-info> (<object>) ((dylan-slot
-  slot info-class :: <class> ,
-    :required-init-keyword :class) (dylan-slot
-  slot info-name :: <string> ,
-    :required-init-keyword :name) (dylan-slot
-  slot info-title :: <string> ,
-    :required-init-keyword :title)))
+(in-package #:cluim.interface-builder)
 
-(defclass <gadget-info> (<sheet-info>) ())
+(defparameter *gadget-classes* (make-hash-table))
+(defparameter *layout-classes* (make-hash-table))
 
-(defclass <menu-gadget-info> (<gadget-info>) ())
+(defclass sheet-info ()
+  ((name :initarg :name :reader info-name)
+   (class :initarg :class :reader info-class)
+   (title :initarg :title :reader info-title)))
 
-(defclass <layout-info> (<sheet-info>) ())
+(defclass gadget-info (sheet-info) ())
 
-(defun class-name
-    ((class <class>)) (declare (dylan-results (name <string>)))
-  (let ((info (or (element $gadget-classes class :default nil)
-        (element $layout-classes class :default nil)))))
-  (assert info "Class info not found for %=" class)
-  (info-name info))
+(defclass menu-gadget-info (gadget-info) ())
 
-(defmethod class-has-children?
-    ((class <layout-info>)) (declare (dylan-results (children? <boolean>)))
-  t)
+(defclass layout-info (sheet-info) ())
 
-(defmethod class-has-children?
-    ((class <gadget-info>)) (declare (dylan-results (children? <boolean>)))
-  t)
+(defgeneric class-has-children-p (info))
 
-(defun sheet-classes
-    () (declare (dylan-results (classes <sequence>)))
-  (local (local-method info<
-            ((info1 <sheet-info>) (info2 <sheet-info>))
-          (< (info-title info1) (info-title info2))))
-  (let ((layout-classes (sort (as <vector> $layout-classes) :test info<))))
-  (let ((gadget-classes (sort (as <vector> $gadget-classes) :test info<))))
-  (concatenate-as <vector> layout-classes gadget-classes))
+(defmethod class-has-children-p ((info sheet-info))
+  (not (null (sheet-potential-child-classes info))))
 
-(defconstant $frame-gadget-children (vector <menu-bar> <tool-bar> <status-bar>))
+(defun sheet-classes ()
+  (flet ((registered (table)
+           (sort (loop for info being each hash-value of table
+                       when (find-class (info-class info) nil) collect info) #'string< :key #'info-title)))
+    (append (registered *layout-classes*) (registered *gadget-classes*))))
 
-(defconstant $gadgets-with-children (vector <tool-bar> <status-bar> <tab-control>))
+(defparameter *frame-gadget-children* '(menu-bar tool-bar status-bar))
 
-(defmethod sheet-potential-child-classes
-    ((model <model-frame>)) (declare (dylan-results (classes <sequence>)))
-  (let ((classes (make <stretchy-vector>))))
-  (loop for info in sheet-classes () do
-    (let ((class (info-class info))))
-    (unless (and (instance? info <gadget-info>)
-              (not (member? class $frame-gadget-children)))
-      (add! classes info)))
-  classes)
+(defparameter *gadgets-with-children* '(tool-bar status-bar tab-control tab-control-page))
 
-(defmethod sheet-potential-child-classes
-    ((model <model-sheet>)) (declare (dylan-results (classes <sequence>)))
-  (let ((parent-info (model-class model))))
-  (sheet-potential-child-classes parent-info))
+(defgeneric sheet-potential-child-classes (object))
 
-(defmethod sheet-potential-child-classes
-    ((info <layout-info>)) (declare (dylan-results (classes <sequence>)))
-  (let ((classes (make <stretchy-vector>))))
-  (loop for info in sheet-classes () do
-    (let ((class (info-class info))))
-    (unless (instance? info <menu-gadget-info>)
-      (add! classes info)))
-  classes)
+(defmethod sheet-potential-child-classes ((info layout-info))
+  (remove-if (lambda (item)
+               (or (typep item 'menu-gadget-info)
+                   (eq (info-class item) 'tab-control-page)
+                   (member (info-class item) *frame-gadget-children*)))
+             (sheet-classes)))
 
-(defmethod sheet-potential-child-classes
-    ((info <gadget-info>)) (declare (dylan-results (classes <sequence>)))
-  (cond ((member? (info-class info) $gadgets-with-children)
-    (let ((classes (make <stretchy-vector>))))
-    (loop for info in sheet-classes () do
-      (let ((class (info-class info))))
-      (unless (instance? info <menu-gadget-info>)
-        (add! classes info)))
-    classes)
-  (t
-    (vector))))
+(defmethod sheet-potential-child-classes ((info gadget-info))
+  (case (info-class info)
+    (tab-control (list (gethash 'tab-control-page *gadget-classes*)))
+    ((tool-bar status-bar tab-control-page)
+     (remove-if (lambda (item)
+                  (or (typep item 'menu-gadget-info)
+                      (eq (info-class item) 'tab-control-page)
+                      (member (info-class item) *frame-gadget-children*)))
+                (sheet-classes)))))
 
-(defmethod sheet-potential-child-classes
-    ((info <menu-gadget-info>)) (declare (dylan-results (classes <sequence>)))
-  (cond ((subtype? (info-class info) <menu-button>)
-    (vector))
-  (t
-    (let ((classes (make <stretchy-vector>))))
-    (loop for info in sheet-classes () do
-      (let ((class (info-class info))))
-      (cond ((instance? info <menu-gadget-info>)
-        (add! classes info))))
-    classes)))
+(defmethod sheet-potential-child-classes ((info menu-gadget-info))
+  (let ((class (info-class info)))
+    (unless (member class '(push-menu-button radio-menu-button check-menu-button))
+      (remove-if-not (lambda (item)
+                       (let ((child (info-class item)))
+                         (and (typep item 'menu-gadget-info)
+                              (case class
+                                (menu-bar (eq child 'menu))
+                                (menu (not (eq child 'menu-bar)))
+                                (push-menu-box (eq child 'push-menu-button))
+                                (radio-menu-box (eq child 'radio-menu-button))
+                                (check-menu-box (eq child 'check-menu-button))))))
+                     (sheet-classes)))))
 
-(define-macro gadget-definer
-  (dylan-brace define gadget ? (equal name:name ?) title:expression)
- => (dylan-brace (progn
-        (let ((class "<"))) ## ? name ## ">"
-        (let ((info (make <gadget-info>
-                 :class class
-                 :name ? "name"
-                 :title ? title))))
-        (setf (aref $gadget-classes class) info))))
+(defmacro define-gadget (class title)
+  `(setf (gethash ',class *gadget-classes*)
+         (make-instance 'gadget-info :class ',class :name ,(string-downcase class) :title ,title)))
 
-(define-macro menu-gadget-definer
-  (dylan-brace define menu-gadget ? (equal name:name ?) title:expression)
- => (dylan-brace (progn
-        (let ((class "<"))) ## ? name ## ">"
-        (let ((info (make <menu-gadget-info>
-                 :class class
-                 :name ? "name"
-                 :title ? title))))
-        (setf (aref $gadget-classes class) info))))
+(defmacro define-menu-gadget (class title)
+  `(setf (gethash ',class *gadget-classes*)
+         (make-instance 'menu-gadget-info :class ',class :name ,(string-downcase class) :title ,title)))
 
-(define-macro layout-definer
-  (dylan-brace define layout ? (equal name:name ?) title:expression)
- => (dylan-brace (progn
-        (let ((class "<"))) ## ? name ## ">"
-        (let ((info (make <layout-info>
-                 :class class
-                 :name ? "name"
-                 :title ? title))))
-        (setf (aref $layout-classes class) info))))
+(defmacro define-layout (class title)
+  `(setf (gethash ',class *layout-classes*)
+         (make-instance 'layout-info :class ',class :name ,(string-downcase class) :title ,title)))
 
 (define-menu-gadget menu-bar "Menu Bar")
 (define-menu-gadget menu "Menu")

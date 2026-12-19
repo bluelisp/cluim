@@ -5,14 +5,6 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-module interface-builder
-  use common-dylan
-  use threads
-  use streams
-  use file-system
-  use format
 
-  use duim
-
-  export <interface-builder> ,
-         start-interface-builder)
+; The library file declares the package and its public interface.
+(in-package #:cluim.interface-builder)

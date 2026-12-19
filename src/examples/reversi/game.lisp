@@ -5,480 +5,271 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(defparameter *changed?* nil (declare (dylan-type *changed?* <boolean>)))
-(defparameter *changed2?* nil (declare (dylan-type *changed2?* <boolean>)))
+
+(in-package #:cluim.reversi)
 
 ;/ Player protocol
 
-(defconstant <player> (one-of :|black| :|white|))
-(defconstant <piece> (false-or <player>))
+(deftype player () '(member :black :white))
+(deftype piece () '(or null player))
 
-(defmethod name-for-player
-    ((player <player>)) (declare (dylan-results (name <string>)))
-  (dylan-select player
-    :|white| => "White"
-    :|black| => "Black"))
+(defun name-for-player (player)
+  (ecase player (:black "Black") (:white "White")))
 
-(defmethod other-player
-    ((player <player>)) (declare (dylan-results (other-player <player>)))
-  (dylan-select player
-    :|white| => :|black|
-    :|black| => :|white|))
+(defun other-player (player)
+  (ecase player (:black :white) (:white :black)))
+
 
 ;/ Algorithm protocol
 
-(defconstant <algorithm> <symbol>)
+(defgeneric choose-move-for-player (algorithm board player all-moves))
 
-(defgeneric choose-move-for-player
-    ((algorithm <algorithm>) (board <reversi-board>)
-     (player <player>) (all-moves <sequence>)))
- (=> move :: (false-or <sequence>))
 
 ;/ Reversi board
 
-(defconstant $default-board-size 8)
+(defconstant +default-board-size+ 8)
 
-(defclass <reversi-board> (<object>) ((dylan-slot
-  constant slot reversi-board-size :: <integer> = $default-board-size ,
-    :init-keyword :size) (dylan-slot
-  slot reversi-board-squares :: <sequence> = #[])))
+(defclass reversi-board ()
+  ((size :initarg :size :initform +default-board-size+ :reader reversi-board-size)
+   (squares :reader reversi-board-squares)))
 
-(defmethod reversi-board-no-of-squares
-    ((board <reversi-board>)) (declare (dylan-results (no-of-squares <integer>)))
-  (let ((size (reversi-board-size board))))
-  (* size size))
+(defun reversi-board-no-of-squares (board)
+  (expt (reversi-board-size board) 2))
 
-(defmethod initialize ((board <reversi-board>) &key) (declare (dylan-results))
-  (next-method)
-  (setf (reversi-board-squares board)
-    (make <vector> :size (reversi-board-no-of-squares board))))
+(defmethod initialize-instance :after ((board reversi-board) &key)
+  (let ((size (reversi-board-size board)))
+    (unless (and (typep size '(integer 4 24)) (evenp size))
+      (error "Reversi board size must be an even integer between 4 and 24, got ~S." size)))
+  (setf (slot-value board 'squares)
+        (make-array (reversi-board-no-of-squares board) :initial-element nil)))
 
-(defmethod initial-pieces
-    ((board <reversi-board>)) (declare (dylan-results (pieces <sequence>)))
-  (let ((last-pos (floor/ (reversi-board-size board) 2))))
-  (let ((first-pos (- last-pos 1))))
-  (vector
-    (vector (coordinate-to-square-number board first-pos first-pos) :|white|)
-     (vector (coordinate-to-square-number board last-pos last-pos) :|white|)
-     (vector (coordinate-to-square-number board last-pos first-pos) :|black|)
-     (vector (coordinate-to-square-number board first-pos last-pos) :|black|)))
+(defun initial-pieces (board)
+  (let* ((last-position (floor (reversi-board-size board) 2))
+         (first-position (1- last-position)))
+    (flet ((square (x y) (coordinate-to-square-number board x y)))
+      (list (cons (square first-position first-position) :white)
+            (cons (square last-position last-position) :white)
+            (cons (square last-position first-position) :black)
+            (cons (square first-position last-position) :black)))))
 
-(defmethod initialize-board ((board <reversi-board>)) (declare (dylan-results))
-  (let ((squares (reversi-board-squares board))))
-  (loop for square from 0 below size (squares) do
-    (setf (aref squares square) nil))
-  (loop for piece in initial-pieces (board) do
-    (let ((square (aref piece 0))))
-    (setf (aref squares square) (aref piece 1))))
+(defun initialize-board (board)
+  (let ((squares (reversi-board-squares board)))
+    (fill squares nil)
+    (loop for (square . piece) in (initial-pieces board)
+          do (setf (aref squares square) piece))))
 
-(defmethod square-number-to-coordinate
-    ((board <reversi-board>) (coordinate <integer>))
- (declare (dylan-results (x <integer>) (y <integer>)))
-  (multiple-value-bind (y x) (floor/ coordinate (reversi-board-size board)))
-  (values x y))
+(defun square-number-to-coordinate (board coordinate)
+  (multiple-value-bind (y x) (floor coordinate (reversi-board-size board))
+    (values x y)))
 
-(defmethod coordinate-to-square-number
-    ((board <reversi-board>) (x <integer>) (y <integer>))
- (declare (dylan-results (coordinate <integer>)))
-  (let ((size (reversi-board-size board))))
-  (+ x (* size y)))
+(defun coordinate-to-square-number (board x y)
+  (+ x (* (reversi-board-size board) y)))
 
-(defmethod copy-board
-    ((new-board <reversi-board>) (old-board <reversi-board>))
- (declare (dylan-results (new-board <reversi-board>)))
-  (let ((new-squares (reversi-board-squares new-board))))
-  (let ((old-squares (reversi-board-squares old-board))))
-  (loop for i from 0 below size (old-squares) do
-    (setf (aref new-squares i) (aref old-squares i)))
+(defun copy-board (new-board old-board)
+  (replace (reversi-board-squares new-board) (reversi-board-squares old-board))
   new-board)
 
-(defmethod perform-move
-    ((board <reversi-board>) (player <player>) (move <sequence>)) (declare (dylan-results))
-  (let ((squares (reversi-board-squares board))))
-  (loop for square in move do
-    (setf (aref squares square) player)))
+(defun perform-move (board player move)
+  (dolist (square move)
+    (setf (aref (reversi-board-squares board) square) player)))
 
-(defmethod corner-square?
-    ((board <reversi-board>) (square <integer>)) (declare (dylan-results (corner? <boolean>)))
-  (let ((size (reversi-board-size board))))
-  (let ((no-of-squares (* size size))))
-  (or (or (or (equal square 0)
-    (equal square (- size 1)))
-    (equal square (- no-of-squares 1)))
-    (equal square (- no-of-squares size))))
+(defun corner-square-p (board square)
+  (multiple-value-bind (x y) (square-number-to-coordinate board square)
+    (let ((last (1- (reversi-board-size board))))
+      (and (or (= x 0) (= x last)) (or (= y 0) (= y last))))))
 
-(defmethod in-corner-region?
-    ((board <reversi-board>) (square <integer>))
- (declare (dylan-results (corner-region? <boolean>)))
-  (multiple-value-bind (x y) (square-number-to-coordinate board square))
-  (let ((size (reversi-board-size board))))
-  (dylan-case
-    (or (< x 2) (> x (- size 3))) => t
-    (or (< y 2) (> y (- size 3))) => t
-    otherwise => nil))
+(defun in-corner-region-p (board square)
+  (multiple-value-bind (x y) (square-number-to-coordinate board square)
+    (let ((last (1- (reversi-board-size board))))
+      (and (or (<= x 1) (>= x (1- last))) (or (<= y 1) (>= y (1- last)))))))
 
-(defmethod next-to-corner-square?
-    ((board <reversi-board>) (square <integer>))
- (declare (dylan-results (next-to-corner? <boolean>)))
-  (and (in-corner-region? board square)
-   (not (corner-square? board square))))
+(defun next-to-corner-square-p (board square)
+  (and (in-corner-region-p board square) (not (corner-square-p board square))))
 
-(defmethod nearest-corner
-    ((board <reversi-board>) (square <integer>)) (declare (dylan-results (square <integer>)))
-  (let ((size (reversi-board-size board))))
-  (let ((half-size (floor/ size 2))))
-  (multiple-value-bind (x y) (square-number-to-coordinate board square))
-  (coordinate-to-square-number
-    board
-     (cond ((< x half-size) 0) (t (- size 1)))
-     (cond ((< y half-size) 0) (t (- size 1)))))
+(defun nearest-corner (board square)
+  (let* ((size (reversi-board-size board))
+         (last (1- size)))
+    (multiple-value-bind (x y) (square-number-to-coordinate board square)
+      (coordinate-to-square-number board
+                                   (if (< x (floor size 2)) 0 last)
+                                   (if (< y (floor size 2)) 0 last)))))
 
-(defmethod next-to-untaken-corner-square?
-    ((board <reversi-board>) (player <player>) (square <integer>))
- (declare (dylan-results (next-to-untaken-corner? <boolean>)))
-  (let ((squares (reversi-board-squares board))))
-  (and (next-to-corner-square? board square)
-    (not (equal (aref squares (nearest-corner board square)) player))))
+(defun next-to-untaken-corner-square-p (board player square)
+  (and (next-to-corner-square-p board square)
+       (not (eq player (aref (reversi-board-squares board) (nearest-corner board square))))))
 
-(defmethod all-corner-moves
-    ((board <reversi-board>) (all-moves <sequence>))
- (declare (dylan-results (corner-moves <sequence>)))
-  (choose (lambda (move)
-           (corner-square? board (aref move 0)))
-         all-moves))
+(defun all-corner-moves (board moves)
+  (remove-if-not (lambda (move) (corner-square-p board (first move))) moves))
 
-(defmethod all-but-next-to-untaken-corner-moves
-    ((board <reversi-board>) (player <player>) (all-moves <sequence>))
- (declare (dylan-results (moves <sequence>)))
-  (choose (lambda (move)
-          (not (next-to-untaken-corner-square? board player (aref move 0))))
-         all-moves))
+(defun all-but-next-to-untaken-corner-moves (board player moves)
+  (remove-if (lambda (move) (next-to-untaken-corner-square-p board player (first move))) moves))
 
-(defmethod map-over-squares-in-direction
-    ((procedure <function>) (board <reversi-board>) (start <integer>)
-     (x-offset <integer>) (y-offset <integer>))
- (declare (dylan-results))
-  (let ((size (reversi-board-size board))))
-  (multiple-value-bind (row col) (square-number-to-coordinate board start))
-  (loop for x from row + x-offset by x-offset ,
-       y from col + y-offset by y-offset ,
-       :while x >= 0 & x < size & y >= 0 & y < size do
-    (let ((square (coordinate-to-square-number board x y))))
-    (procedure square)))
+(defun squares-to-take-in-direction (board player square dx dy)
+  (let ((size (reversi-board-size board))
+        (squares (reversi-board-squares board))
+        (opponent (other-player player)))
+    (multiple-value-bind (x y) (square-number-to-coordinate board square)
+      (loop with taken = nil
+            for column = (+ x dx) then (+ column dx)
+            for row = (+ y dy) then (+ row dy)
+            while (and (<= 0 column (1- size)) (<= 0 row (1- size)))
+            do (let* ((index (coordinate-to-square-number board column row))
+                      (piece (aref squares index)))
+                 (cond ((eq piece opponent) (push index taken))
+                       ((eq piece player) (return taken))
+                       (t (return nil))))))))
 
-(defmethod squares-to-take-in-direction?
-    ((board <reversi-board>) (player <player>) (square <integer>)
-     (x-offset <integer>) (y-offset <integer>))
- (declare (dylan-results (squares-to-take? <boolean>)))
-  (let ((squares (reversi-board-squares board))))
-  (let ((found-opposing-piece? nil)))
-  (let ((other-player (other-player player))))
-  (block return
-    (map-over-squares-in-direction
-      (lambda (square)
-         (dylan-select squares [square]
-           nil => (return nil)
-           player => (return found-opposing-piece?)
-           other-player => nil)
-         (setf found-opposing-piece? t))
-       board square x-offset y-offset)))
+(defparameter *reversi-directions*
+  '((-1 -1) (0 -1) (1 -1) (-1 0) (1 0) (-1 1) (0 1) (1 1)))
 
-(defmethod squares-to-take-in-direction
-    ((board <reversi-board>) (player <player>) (square <integer>)
-     (x-offset <integer>) (y-offset <integer>))
- (declare (dylan-results (squares-to-take <sequence>)))
-  (let ((squares (reversi-board-squares board))))
-  (let ((squares-to-take (make <stretchy-vector>))))
-  (let ((other-player (other-player player))))
-  (block return
-    (map-over-squares-in-direction
-      (lambda (square)
-         (dylan-select squares [square]
-           nil => (return (vector))
-           player => (return squares-to-take)
-           other-player => nil)
-         (add! squares-to-take square))
-       board square x-offset y-offset)
-    (vector)))
+(defun squares-to-take (board player square)
+  (when (and (<= 0 square (1- (reversi-board-no-of-squares board)))
+             (null (aref (reversi-board-squares board) square)))
+    (let ((taken (loop for (dx dy) in *reversi-directions*
+                       append (squares-to-take-in-direction board player square dx dy))))
+      (when taken (cons square taken)))))
 
-(defconstant $reversi-directions (vector (vector -1 -1) (vector 0 -1) (vector 1 -1)
-      (vector -1 0) (vector 1 0)
-      (vector -1 1) (vector 0 1) (vector 1 1)))
+(defun all-possible-moves-for-player (board player)
+  (loop for square below (reversi-board-no-of-squares board)
+        for move = (squares-to-take board player square)
+        when move collect move))
 
-(defmethod squares-to-take
-    ((board <reversi-board>) (player <player>) (square <integer>))
- (declare (dylan-results (squares-to-take <sequence>)))
-  (let ((squares (reversi-board-squares board))))
-  (or (unless (aref squares square)
-    (let ((squares-to-take (make <stretchy-vector>))))
-    (loop for direction in $reversi-directions do
-      (let ((new-squares-to-take (squares-to-take-in-direction
-            board player square (aref direction 0) (aref direction 1)))))
-      (loop for square in new-squares-to-take do
-        (add! squares-to-take square)))
-    (unless (empty? squares-to-take)
-      (add! squares-to-take square)
-      (reverse! squares-to-take)))
-  (vector)))
+(defun number-of-possible-moves-for-player (board player)
+  (length (all-possible-moves-for-player board player)))
 
-(defmethod squares-to-take?
-    ((board <reversi-board>) (player <player>) (square <integer>))
- (declare (dylan-results (squares? <boolean>)))
-  (let ((squares (reversi-board-squares board))))
-  (and (equal (aref squares square) nil)
-    (any? (lambda (direction)
-             (squares-to-take-in-direction? board player square
-                                           (aref direction 0) (aref direction 1)))
-           $reversi-directions)))
+(defun any-moves-for-player-p (board player)
+  (loop for square below (reversi-board-no-of-squares board)
+        thereis (squares-to-take board player square)))
 
-(defmethod all-possible-moves-for-player
-    ((board <reversi-board>) (player <player>)) (declare (dylan-results (moves <sequence>)))
-  (let ((all-moves (make <stretchy-vector>))))
-  (loop for square from 0 below reversi-board-no-of-squares (board) do
-    (let ((squares-to-take (squares-to-take board player square))))
-    (unless (empty? squares-to-take)
-      (add! all-moves squares-to-take)))
-  all-moves)
+(defgeneric game-over-p (game))
 
-(defmethod number-of-possible-moves-for-player
-    ((board <reversi-board>) (player <player>))
- (declare (dylan-results (no-of-moves <integer>)))
-  (let ((no-of-moves 0)))
-  (loop for square from 0 below reversi-board-no-of-squares (board) do
-    (cond ((squares-to-take? board player square)
-      (setf no-of-moves (+ no-of-moves 1)))))
-  no-of-moves)
+(defmethod game-over-p ((board reversi-board))
+  (not (or (any-moves-for-player-p board :black) (any-moves-for-player-p board :white))))
 
-(defmethod any-moves-for-player?
-    ((board <reversi-board>) (player <player>))
- (declare (dylan-results (any-moves? <boolean>)))
-  (block return
-    (loop for square from 0 below reversi-board-no-of-squares (board) do
-      (cond ((squares-to-take? board player square)
-        (return t))))
-    nil))
+(defgeneric score-for-player (game player))
 
-(defmethod game-over?
-    ((board <reversi-board>)) (declare (dylan-results (game-over? <boolean>)))
-  (let ((squares (reversi-board-squares board))))
-  (every? (lambda (square)
-           (or (aref squares square)
-           (and (not (squares-to-take? board :|white| square))
-              (not (squares-to-take? board :|black| square)))))
-         (range :from 0 :below (reversi-board-no-of-squares board))))
+(defmethod score-for-player ((board reversi-board) player)
+  (count player (reversi-board-squares board)))
 
-(defmethod score-for-player
-    ((board <reversi-board>) (player <player>)) (declare (dylan-results (score <integer>)))
-  (let ((score 0)))
-  (loop for piece in board . reversi-board-squares do
-    (cond ((equal piece player)
-      (setf score (+ score 1)))))
-  score)
+(defgeneric display-board (game &optional stream))
 
-(defmethod display-board ((board <reversi-board>)) (declare (dylan-results))
-  (let ((squares (reversi-board-squares board))))
-  (let ((size (reversi-board-size board))))
-  (format-out "
-")
-  (loop for y from 0 below size do
-    (loop for x from 0 below size do
-      (let ((piece (aref squares (coordinate-to-square-number board x y)))))
-      (format-out (dylan-select piece
-                   :|white| => "x"
-                   :|black| => "o"
-                   otherwise => "-")))
-    (format-out "
-")))
+(defmethod display-board ((board reversi-board) &optional (stream *standard-output*))
+  (loop for piece across (reversi-board-squares board)
+        for index from 1
+        do (write-char (ecase piece (:black #\B) (:white #\W) ((nil) #\.)) stream)
+        when (zerop (mod index (reversi-board-size board))) do (terpri stream)))
+
 
 ;/ Reversi game
 
-(defclass <reversi-game> (<object>) ((dylan-slot
-  constant slot reversi-game-board :: <reversi-board> = make (<reversi-board>)) (dylan-slot
-  slot %player :: <player> = :|black| ,
-    :init-keyword :player) (dylan-slot
-  slot %players :: <integer> = 1 ,
-    :init-keyword :players) (dylan-slot
-  constant slot black-algorithm :: <algorithm> = default-algorithm-for-player (:|black|) ,
-    :init-keyword :black-algorithm) (dylan-slot
-  constant slot white-algorithm :: <algorithm> = default-algorithm-for-player (:|white|) ,
-    :init-keyword :white-algorithm) (dylan-slot
-  constant slot reversi-game-update-callback :: <function> = always (nil) ,
-    :init-keyword :update-callback) (dylan-slot
-  constant slot reversi-game-message-function :: false-or (<function>) = nil ,
-    :init-keyword :message-function)))
+(defclass reversi-game ()
+  ((board :initarg :board :initform (make-instance 'reversi-board) :reader reversi-game-board)
+   (player :initarg :player :initform :black :accessor game-player)
+   (players :initarg :players :initform 1 :accessor game-players)
+   (human :initarg :human :initform :black :accessor human-player)
+   (black-algorithm :initarg :black-algorithm :initform (default-algorithm-for-player :black)
+                    :reader black-algorithm)
+   (white-algorithm :initarg :white-algorithm :initform (default-algorithm-for-player :white)
+                    :reader white-algorithm)
+   (update-callback :initarg :update-callback :initform nil :reader reversi-game-update-callback)
+   (message-function :initarg :message-function :initform nil :reader reversi-game-message-function)))
 
-(defmethod reversi-game-size
-    ((game <reversi-game>)) (declare (dylan-results (size <integer>)))
+(defun reversi-game-size (game)
   (reversi-board-size (reversi-game-board game)))
 
-#|
-define method reversi-game-size-setter
-    (size :: <integer>, game :: <reversi-game>)
- => (size :: <integer>)
-  reversi-game-board(game) := make(<reversi-board>, size: size);
-  new-game(game);
-  size
-end method reversi-game-size-setter;
-|#
-(defmethod new-game ((game <reversi-game>)) (declare (dylan-results))
-  (let ((players (%players game))))
+(defun new-game (game)
   (initialize-board (reversi-game-board game))
-  (note-game-updated game)
-  (dylan-select players
-    0 =>
-      (play-both-players game)
-    1 =>
-      (cond ((equal (%player game) :|white|)
-        (play-moves-for-player game :|black| :|white|)))
-    2 =>
-      (setf (%player game) :|black|)))
+  (setf (game-player game) :black)
+  (when (and (= (game-players game) 1) (eq (human-player game) :white))
+    (play-moves-for-player game))
+  (note-game-updated game))
 
-(defmethod note-game-updated ((game <reversi-game>)) (declare (dylan-results))
-  (reversi-game-update-callback game game)
+(defun note-game-updated (game)
+  (when (reversi-game-update-callback game)
+    (funcall (reversi-game-update-callback game) game))
   (display-score game))
 
-(defmethod game-over?
-    ((game <reversi-game>)) (declare (dylan-results (game-over? <boolean>)))
-  (game-over? (reversi-game-board game)))
+(defmethod game-over-p ((game reversi-game))
+  (game-over-p (reversi-game-board game)))
 
-(defmethod algorithm-for-player
-    ((game <reversi-game>) (player <player>))
- (declare (dylan-results (algorithm <algorithm>)))
-  (dylan-select player
-    :|white| => (white-algorithm game)
-    :|black| => (black-algorithm game)))
+(defun algorithm-for-player (game player)
+  (ecase player
+    (:white (white-algorithm game))
+    (:black (black-algorithm game))))
 
-#|
-define method algorithm-for-player-setter
-    (algorithm :: <algorithm>, game :: <reversi-game>, player :: <player>)
- => (algorithm :: <algorithm>)
-  select (player)
-    #"white" => game.white-algorithm := algorithm;
-    #"black" => game.black-algorithm := algorithm;
-  end
-end method algorithm-for-player-setter;
-|#
+(defun advance-player (game)
+  (let ((next (other-player (game-player game))))
+    (when (any-moves-for-player-p (reversi-game-board game) next)
+      (setf (game-player game) next))))
 
-(defmethod play-move-for-player
-    ((game <reversi-game>) (player <player>)) (declare (dylan-results))
-  (let ((board (reversi-game-board game))))
-  (let ((algorithm (algorithm-for-player game player))))
-  (let ((all-moves (all-possible-moves-for-player board player))))
-  (let ((squares-to-take (choose-move-for-player algorithm board player all-moves))))
-  (cond ((and squares-to-take (not (empty? squares-to-take)))
-    (let ((squares (reversi-board-squares board))))
-    (loop for square in squares-to-take do
-      (setf (aref squares square) player))
-    (note-game-updated game))))
+(defun play-move-for-player (game)
+  (let* ((board (reversi-game-board game))
+         (player (game-player game))
+         (moves (all-possible-moves-for-player board player))
+         (move (choose-move-for-player (algorithm-for-player game player) board player moves)))
+    (when move
+      (perform-move board player move)
+      (advance-player game)
+      (note-game-updated game)
+      t)))
 
-(defmethod play-moves-for-player
-    ((game <reversi-game>) (player <player>) (other-player <player>))
- (declare (dylan-results))
-  (let ((board (reversi-game-board game))))
-  (play-move-for-player game player)
-  (loop while (and (not (any-moves-for-player? board other-player))
-           (any-moves-for-player? board player)) do
-    (play-move-for-player game player)))
+(defun play-moves-for-player (game)
+  (loop until (or (game-over-p game) (eq (game-player game) (human-player game)))
+        while (play-move-for-player game)))
 
 
 ;/ Play the piece the player requests
 
-(defmethod reversi-game-play-square
-    ((game <reversi-game>) (square <integer>))
- (declare (dylan-results (played-square? <boolean>)))
-  (let ((board (reversi-game-board game))))
-  (let ((player (%player game))))
-  (let ((players (%players game))))
-  (let ((squares-to-take (squares-to-take board player square))))
-  (let ((other-player (other-player player))))
-  (cond ((not (empty? squares-to-take))
-    (let ((squares (reversi-board-squares board))))
-    (loop for square in squares-to-take do
-      (setf (aref squares square) player))
-    (note-game-updated game)
-    (dylan-select players
-      2 => (setf (%player game) other-player)
-      otherwise => (play-moves-for-player game other-player player))
-    t)))
+(defun reversi-game-play-square (game square)
+  (let* ((board (reversi-game-board game))
+         (player (game-player game))
+         (move (squares-to-take board player square)))
+    (when (and move (or (= (game-players game) 2)
+                        (and (= (game-players game) 1) (eq player (human-player game)))))
+      (perform-move board player move)
+      (advance-player game)
+      (when (= (game-players game) 1) (play-moves-for-player game))
+      (note-game-updated game)
+      t)))
 
-(defmethod play-both-players ((game <reversi-game>)) (declare (dylan-results))
-  (let ((player (%player game))))
-  (let ((other-player (other-player player))))
-  (loop until (game-over? game) do
-    (play-moves-for-player game player other-player)
-    (play-moves-for-player game other-player player)))
+(defun play-both-players (game)
+  (and (not (game-over-p game)) (play-move-for-player game)))
 
-(defmethod choose-players
-    ((game <reversi-game>)
-     (type (one-of :|white| :|black| :|computers| :|two-players|)))
- (declare (dylan-results))
-  (let ((game-over? (game-over? game))))
-  (let ((player (%player game))))
-  (dylan-select type
-    :|white| , :|black| =>
-      (setf (%players game) 1)
-      (unless (equal player type)
-        (setf (%player game) type)
-        (play-moves-for-player game (other-player type) type))
-    :|computers| =>
-      (setf (%players game) 0)
-      (cond (game-over?
-        (new-game game))
-      (t
-        (play-both-players game)))
-      (setf game-over? nil)
-    :|two-players| =>
-      (setf (%players game) 2))
-  (cond (game-over?
-    (new-game game))))
+(defun choose-players (game type)
+  (ecase type
+    ((:white :black)
+     (setf (game-players game) 1 (human-player game) type))
+    (:computers (setf (game-players game) 0))
+    (:two-players (setf (game-players game) 2)))
+  (cond ((game-over-p game) (new-game game))
+        ((= (game-players game) 1) (play-moves-for-player game)))
+  (note-game-updated game))
 
-(defmethod display-board ((game <reversi-game>)) (declare (dylan-results))
-  (display-board (reversi-game-board game)))
+(defmethod display-board ((game reversi-game) &optional (stream *standard-output*))
+  (display-board (reversi-game-board game) stream))
 
-(defmethod display-message
-    ((game <reversi-game>) (message <string>) &rest message-args) (declare (dylan-results))
-  (let ((message-function (reversi-game-message-function game))))
-  (dylan-case
-    message-function =>
-      (apply message-function message message-args)
-    otherwise =>
-      (apply format-out message message-args)
-      (format-out "
-")))
+(defun display-message (game message)
+  (when (reversi-game-message-function game)
+    (funcall (reversi-game-message-function game) message)))
 
 
 ;/ Score handling
 
-(defmethod score-for-player
-    ((game <reversi-game>) (player <player>)) (declare (dylan-results (score <integer>)))
+(defmethod score-for-player ((game reversi-game) player)
   (score-for-player (reversi-game-board game) player))
 
-(defmethod display-current-score ((game <reversi-game>)) (declare (dylan-results))
-  (display-message game
-                  "%s: %d, %s: %d"
-                  (name-for-player :|white|)
-                  (score-for-player game :|white|)
-                  (name-for-player :|black|)
-                  (score-for-player game :|black|)))
+(defun display-current-score (game)
+  (display-message game (format nil "~A to move. Black ~D, White ~D"
+                                (name-for-player (game-player game))
+                                (score-for-player game :black) (score-for-player game :white))))
 
-(defmethod display-final-score ((game <reversi-game>)) (declare (dylan-results))
-  (let ((white-score (score-for-player game :|white|))))
-  (let ((black-score (score-for-player game :|black|))))
-  (dylan-case
-    (equal white-score black-score) =>
-      (display-message game "Game drawn: %d pieces each" white-score)
-    otherwise =>
-      (let ((winner (cond ((> white-score black-score)
-            :|white|)
-          (t
-            :|black|)))))
-      (display-message game "%s has won: %d to %d"
-                      (name-for-player winner)
-                      (score-for-player game winner)
-                      (score-for-player game (other-player winner)))))
+(defun display-final-score (game)
+  (let ((black (score-for-player game :black)) (white (score-for-player game :white)))
+    (display-message game (format nil "~A. Black ~D, White ~D"
+                                  (cond ((> black white) "Black wins")
+                                        ((> white black) "White wins")
+                                        (t "Draw"))
+                                  black white))))
 
-(defmethod display-score ((game <reversi-game>)) (declare (dylan-results))
-  (dylan-case
-    (game-over? game) => (display-final-score game)
-    otherwise => (display-current-score game)))
-
+(defun display-score (game)
+  (if (game-over-p game) (display-final-score game) (display-current-score game)))

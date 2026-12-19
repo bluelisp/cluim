@@ -5,269 +5,266 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim)
+
 ;/ Menu formatting, aka item list formatting
 
+(export '(item-list-record format-items formatting-items do-formatting-items layout-item-list
+          do-item-list-cells))
+
 ; Item list output record
-(defclass <item-list-record> (<sequence-record>) ((dylan-slot
-  sealed slot %x-spacing :: <integer> ,
-    :required-init-keyword :x-spacing) (dylan-slot
-  sealed slot %y-spacing :: <integer> ,
-    :required-init-keyword :y-spacing) (dylan-slot
-  sealed slot %initial-spacing = nil ,
-    :init-keyword :initial-spacing) (dylan-slot
-  sealed slot %n-columns = nil ,
-    :init-keyword :n-columns) (dylan-slot
-  sealed slot %n-rows = nil ,
-    :init-keyword :n-rows) (dylan-slot
-  sealed slot %max-width = nil ,
-    :init-keyword :max-width) (dylan-slot
-  sealed slot %max-height = nil ,
-    :init-keyword :max-height) (dylan-slot
-  sealed slot %row-wise? = t ,
-    :init-keyword :row-wise?)) (declare (dylan-modifiers sealed)))
+;; Share spacing, layout and equalization with table records. Items contain
+;; cells directly rather than enclosing them in row or column records.
+(defclass item-list-record (table-record)
+  ((initial-spacing :initarg :initial-spacing :initform nil :reader %initial-spacing)
+   (n-columns :initarg :n-columns :initform nil :reader %n-columns)
+   (n-rows :initarg :n-rows :initform nil :reader %n-rows)
+   (max-width :initarg :max-width :initform nil :reader %max-width)
+   (max-height :initarg :max-height :initform nil :reader %max-height)
+   (row-wise :initarg :row-wise :initarg :row-wise? :initform t :reader %row-wise-p)))
 
-(define-output-record-constructor <item-list-record>
-    &key parent , sheet , region , transform ,
-          x-spacing , y-spacing , initial-spacing ,
-          n-columns , n-rows , max-width , max-height , row-wise? = t
-  :parent parent , :sheet sheet ,
-  :region region , :transform transform ,
-  :x-spacing x-spacing , :y-spacing y-spacing , :initial-spacing initial-spacing ,
-  :n-columns n-columns , :n-rows n-rows , :max-width max-width , :max-height max-height ,
-  :row-wise? row-wise?
-end)
-
-(defmethod note-child-added
-    ((record <item-list-record>) (child <output-record>)) (declare (dylan-results))
-  (note-child-added-1 record child))
+(defmethod initialize-instance :after ((record item-list-record) &key)
+  (with-slots (n-columns n-rows max-width max-height) record
+    (check-type n-columns (or null (integer 1 *)))
+    (check-type n-rows (or null (integer 1 *)))
+    (check-type max-width (or null (integer 0 *)))
+    (check-type max-height (or null (integer 0 *)))))
 
 (defmethod match-output-records
-    ((record <item-list-record>)
-     &key x-spacing y-spacing initial-spacing
-          n-columns n-rows max-width max-height (row-wise? t)
-     &allow-other-keys) (declare (dylan-results (true? <boolean>)))
-  (and (and (and (and (and (and (and (eq (%x-spacing record) x-spacing)
-  (eq (%y-spacing record) y-spacing))
-  (eq (%initial-spacing record) initial-spacing))
-  (eq (%n-columns record) n-columns))
-  (eq (%n-rows record) n-rows))
-  (eq (%max-width record) max-width))
-  (eq (%max-height record) max-height))
-  (eq (%row-wise? record) row-wise?)))
+    ((record item-list-record)
+     &key initial-spacing n-columns n-rows max-width max-height (row-wise t)
+       (row-wise? row-wise) &allow-other-keys)
+  (and (call-next-method)
+       (eql (%initial-spacing record) initial-spacing)
+       (eql (%n-columns record) n-columns)
+       (eql (%n-rows record) n-rows)
+       (eql (%max-width record) max-width)
+       (eql (%max-height record) max-height)
+       (eql (%row-wise-p record) row-wise?)))
 
-(defmethod do-item-list-cells
-    ((function <function>) (item-list <item-list-record>)) (declare (dylan-results))
-  (do-table-elements function item-list :|cell|))
+(defun do-item-list-cells (function item-list)
+  (do-table-elements function item-list 'cell-record))
 
 ;---*** Reconcile with 'compose-space' and 'allocate-space'
-(defmethod layout-item-list
-    ((item-list <item-list-record>) (sheet <output-recording-mixin>)) (declare (dylan-results))
+(defun layout-item-list (item-list medium x y)
   ; We will set the local variables NROWS and NCOLUMNS below, but we never
   ; change the slot values themselves, because that will break redisplay.
   ; Ditto, X-SPACING and Y-SPACING.
-  (let ((ncolumns (%n-columns item-list))))
-  (let ((nrows (%n-rows item-list))))
-  (let ((ncells 0)))
-  (let ((max-cell-width 0)))
-  (let ((max-cell-height 0)))
-  (let ((x-spacing (%x-spacing item-list))))
-  (let ((y-spacing (%y-spacing item-list))))
-  (let ((initial-spacing (%initial-spacing item-list))))
-  (let ((max-width (%max-width item-list))))        ; don't make the men;
-  (let ((max-height (%max-height item-list))))        ; exceed these bound;
-  (let ((row-wise? (%row-wise? item-list))))
-  (local (local-method count-cells (cell) (declare (dylan-results))
-          (multiple-value-bind (width height) (box-size cell))
-          (max! max-cell-width (max width (%min-width cell)))
-          (max! max-cell-height (max height (%min-height cell)))
-          (inc! ncells)))
-  (do-item-list-cells count-cells item-list)
-  ; Compute geometry
-  (dylan-case
-    ncolumns =>
-      (setf nrows (max (ceiling/ ncells ncolumns) 1))
-    nrows =>
-      (setf ncolumns (max (ceiling/ ncells nrows) 1))
-    max-height =>
-      ; Could compute nrows/ncols better...
-      (let ((total-height max-cell-height)))
-      (let ((count 0)))
-      (block break
-        (loop while t do
-          (inc! total-height max-cell-height)
-          (when (> total-height max-height)
-            (break))
-          (inc! count)
-          (inc! total-height y-spacing)))
-      (setf nrows (max count 1))
-      (setf ncolumns (max (ceiling/ ncells nrows) 1))
-    max-width =>
-      (let ((spacing (or x-spacing (text-size sheet #\Space)))))
-      (setf ncolumns (or (block break
-                    (let ((total-width spacing)))
-                    (local (local-method sum-width (cell) (declare (dylan-results))
-                            (inc! total-width (+ (box-width cell) spacing))
-                            (when (> total-width max-width)
-                              (break))))
-                    (do-item-list-cells sum-width item-list)
-                    (max ncells 1))
-                  ; Won't fit in one row, use a more conservative computation
-                  ; that uses max-cell-width instead of the actual widths
-                  ; This could still be more accurate than it is.
-                  (progn
-                      (let ((total-width spacing)))
-                      (let ((count 0)))
-                      (block break
-                        (loop while t do
-                          (inc! total-width (+ max-cell-width spacing))
-                          (when (> total-width max-width)
-                            (break))
-                          (inc! count)))
-                      (max count 1))))
-        (setf nrows (max (ceiling/ ncells ncolumns) 1))
-    otherwise =>
-      (setf ; Try to make this a golden-ratio menu
-      ; Deduce golden ratio from other parameters
-      ncolumns (max (floor/ (sqrt (/ (* (* ncells max-cell-width) max-cell-height) 1.6))
-                             (max max-cell-width 1)) 1))
-      (setf nrows (max (ceiling/ ncells ncolumns) 1)))
-  (let ((row-heights (make <simple-vector> :size nrows :fill 0))) (declare (dylan-type row-heights <simple-object-vector>)))
-  (let ((column-widths (make <simple-vector> :size ncolumns :fill 0))) (declare (dylan-type column-widths <simple-object-vector>)))
-  (let ((row-count 0)))
-  (let ((column-count 0)))
-  ; Collect row heights and column widths into temp arrays.
-  ; We need to remember for each row its total height and
-  ; the difference between the smallest top and the largest top.
-  ; For each row remember the total height and then remember the maximum
-  ; difference between the row top and the y-position of the row.
-  (local (local-method size-cells (cell) (declare (dylan-results))
-          (multiple-value-bind (width height) (box-size cell))
-          (max! (aref column-widths column-count)
-               (max width (%min-width cell)))
-          (max! (aref row-heights row-count)
-               (max height (%min-height cell)))
-          (cond (row-wise?
-            (inc! column-count)
-            (when (equal column-count ncolumns)
-              (inc! row-count)
-              (setf column-count 0)))
-          (t
-              (inc! row-count)
-            (when (equal nrows row-count)
-              (inc! column-count)
-              (setf row-count 0))))))
-  (do-item-list-cells size-cells item-list)
-  ; Now default the x-spacing to a spacing that spreads the
-  ; columns evenly over the entire width of the menu
-  (unless x-spacing
-    (setf x-spacing (cond (max-width
-                   (let ((total-width 0)))
-                   (loop for column :: <integer> from 0 below ncolumns do
-                     (inc! total-width (aref column-widths column)))
-                   (floor/ (- max-width total-width) (+ ncolumns 1)))
-                 (t
-                   (text-size sheet #\Space)))))
-  (setf row-count 0)
-  (setf column-count 0)
-  (let ((total-height 0)))
-  (let ((total-width (cond (initial-spacing x-spacing) (t 0)))))
-  (local (local-method adjust-cells (cell) (declare (dylan-results))
-          (multiple-value-bind (cell-width cell-height) (box-size cell))
-          (let ((column-width (aref column-widths column-count))))
-          (let ((row-height (aref row-heights row-count))))
-          (let ((x-alignment-adjust 0)))
-          (let ((y-alignment-adjust 0)))
-          (dylan-select cell . %align-x
-            :|left| => nil
-            :|right| => (setf x-alignment-adjust (- column-width cell-width))
-            :|center| => (setf x-alignment-adjust (floor/ (- column-width cell-width) 2)))
-          (dylan-select cell . %align-y
-            :|top| => nil
-            :|bottom| => (setf y-alignment-adjust (- row-height cell-height))
-            :|center| => (setf y-alignment-adjust (floor/ (- row-height cell-height) 2)))
-          (setf (funcall ;---*** This assumes that the cell is right inside of the row.
-          ;---*** What if you want a presentation around a cell?
-          sheet-transform cell)
-            (make <mutable-translation-transform>
-                    :tx (+ total-width x-alignment-adjust)
-                    :ty (+ total-height y-alignment-adjust)))
-          (cond (row-wise?
-            (inc! total-width (+ column-width x-spacing))
-            (inc! column-count)
-            (when (equal ncolumns column-count)
-              (setf total-width (cond (initial-spacing x-spacing) (t 0)))
-              (inc! total-height (+ row-height y-spacing))
-              (setf column-count 0)
-              (inc! row-count)))
-          (t
-            (inc! total-height (+ row-height y-spacing))
-            (inc! row-count)
-            (when (equal nrows row-count)
-              (setf total-height 0)
-              (inc! total-width (+ column-width x-spacing))
-              (setf row-count 0)
-              (inc! column-count))))))
-  (do-item-list-cells adjust-cells item-list))
+  (let ((ncolumns (%n-columns item-list))
+        (nrows (%n-rows item-list))
+        (ncells 0)
+        (max-cell-width 0)
+        (max-cell-height 0)
+        (x-spacing (table-x-spacing item-list))
+        (y-spacing (table-y-spacing item-list))
+        (initial-spacing (%initial-spacing item-list))
+        (max-width (%max-width item-list))        ; don't make the men;
+        (max-height (%max-height item-list))      ; exceed these bound;
+        (row-wise-p (%row-wise-p item-list))
+        (total-width 0))
+    (flet ((count-cells (cell)
+             (multiple-value-bind (width height) (compose-space cell)
+               (setf max-cell-width (max width max-cell-width)
+                     max-cell-height (max height max-cell-height))
+               (incf total-width width)
+               (incf ncells))))
+      (do-item-list-cells #'count-cells item-list))
+    ; Compute geometry
+    (check-type x-spacing (or null (integer 0 *)))
+    (check-type y-spacing (integer 0 *))
+    (cond
+      ((zerop ncells) (setf nrows 0 ncolumns 0 x-spacing 0))
+      (ncolumns (setf nrows (ceiling ncells ncolumns)))
+      (nrows (setf ncolumns (ceiling ncells nrows)))
+      (max-height
+       ; Could compute nrows/ncols better...
+       ;; Count the gaps *between* rows. Avoid the original unbounded loop
+       ;; when both the cell height and spacing are zero.
+       (let ((stride (+ max-cell-height y-spacing)))
+         (setf nrows (if (zerop stride) ncells
+                         (max 1 (min ncells (floor (+ max-height y-spacing) stride))))
+               ncolumns (ceiling ncells nrows))))
+      (max-width
+       (let ((spacing (or x-spacing (ceiling (text-size medium " ")))))
+         (when (equalize-column-widths-p item-list)
+           (setf total-width (* ncells max-cell-width)))
+         (setf ncolumns
+               (if (<= (+ total-width (* (1+ ncells) spacing)) max-width)
+                   ncells
+                   ; Won't fit in one row, use a more conservative computation
+                   ; that uses max-cell-width instead of the actual widths
+                   ; This could still be more accurate than it is.
+                   (max 1 (floor (- max-width spacing) (+ max-cell-width spacing))))
+               nrows (ceiling ncells ncolumns))))
+      (t
+       (setf ; Try to make this a golden-ratio menu
+        ; Deduce golden ratio from other parameters
+        ncolumns (max 1 (min ncells (floor (sqrt (/ (* ncells max-cell-width max-cell-height) 1.6d0))
+                                          (max max-cell-width 1))))
+        nrows (ceiling ncells ncolumns))))
+    (let ((cells (make-array (list nrows ncolumns) :initial-element nil))
+          (column-widths (make-array ncolumns :initial-element 0))
+          (index 0))
+      ; Collect row heights and column widths into temp arrays.
+      ; We need to remember for each row its total height and
+      ; the difference between the smallest top and the largest top.
+      ; For each row remember the total height and then remember the maximum
+      ; difference between the row top and the y-position of the row.
+      ;; Table-layout maintains the heights. We also need widths here to
+      ;; distribute spare space before the layout is constructed.
+      (flet ((size-cells (cell)
+               (multiple-value-bind (major minor) (floor index (if row-wise-p ncolumns nrows))
+                 (let ((row (if row-wise-p major minor))
+                       (column (if row-wise-p minor major)))
+                   (setf (aref cells row column) cell
+                         (aref column-widths column) (max (aref column-widths column)
+                                                          (compose-space cell))))
+                 (incf index))))
+        (do-item-list-cells #'size-cells item-list))
+      ; Now default the x-spacing to a spacing that spreads the
+      ; columns evenly over the entire width of the menu
+      (unless x-spacing
+        (let ((width (if (equalize-column-widths-p item-list)
+                         (* max-cell-width ncolumns)
+                         (reduce #'+ column-widths :initial-value 0))))
+          (setf x-spacing (if max-width
+                              (max 0 (floor (- max-width width) (1+ ncolumns)))
+                              (ceiling (text-size medium " "))))))
+      (allocate-formatted-layout item-list cells (if initial-spacing (+ x x-spacing) x) y
+                                 x-spacing y-spacing)
+      (flet ((adjust-cells (cell)
+               ;---*** This assumes that the cell is right inside of the row.
+               ;---*** What if you want a presentation around a cell?
+               (render-cell cell medium)))
+        (do-item-list-cells #'adjust-cells item-list))))
+  (recompute-region item-list)
+  item-list)
 
+
+(defgeneric do-formatting-items (target continuation &rest options &key &allow-other-keys))
 (defmethod do-formatting-items
-    ((sheet <output-recording-mixin>) (continuation <function>)
-     &rest initargs
-     &key x y x-spacing y-spacing initial-spacing
-          n-columns n-rows max-width max-height (row-wise? t)
-          (record-class <item-list-record>) (move-caret? t)
-     &allow-other-keys) (declare (dylan-results (record <item-list-record>)))
-  (dynamic-extent initargs)
-  (with-keywords-removed (equal initargs initargs) (vector :x :y :x-spacing :y-spacing :initial-spacing
-                                                :n-rows :n-columns :max-width :max-height
-                                                :row-wise? :record-class :move-caret?)
-    (let ((item-list (with-output-recording-options sheet :draw? nil :record? t
-          (with-end-of-line-action sheet :|allow|
-            (with-end-of-page-action sheet :|allow|
-              (apply do-with-new-output-record
-                    sheet continuation
-                    :record-class record-class
-                    (and (:constructor (eq record-class <item-list-record>))
-                                 <item-list-record>-constructor)
-                    :x-spacing
-                      (process-spacing-arg sheet x-spacing :|horizontal|
-                                          :form :|formatting-items|)
-                    :y-spacing
-                      (or (process-spacing-arg sheet y-spacing :|vertical|
-                                          :form :|formatting-items|)
-                      2)
-                    :initial-spacing initial-spacing
-                    :n-columns n-columns :n-rows n-rows
-                    :max-width max-width :max-height max-height
-                    :row-wise? row-wise?
-                    initargs)))))))
-    (layout-item-list item-list sheet)
-    (cond ((and x y)
-      (%set-sheet-position item-list x y))
-    (t
-      (multiple-value-bind (x y) (sheet-caret-position sheet))
-      (%set-sheet-position item-list x y)))
-    (recompute-region item-list)
-    (when (sheet-drawing? sheet)
-      (repaint-sheet item-list $everywhere))
-    (when move-caret?
-      (move-caret-beyond-output-record sheet item-list))
-    item-list))
+    ((medium recording-medium) continuation
+     &rest options &key (x 0) (y 0) x-spacing (y-spacing 2) initial-spacing
+       n-columns n-rows max-width max-height (row-wise t) (row-wise? row-wise)
+       equalize-column-widths (equalize-column-widths? equalize-column-widths)
+       (record-class 'item-list-record) body-record &allow-other-keys)
+  (declare (ignore options))
+  "Call CONTINUATION with a recording medium to collect cells. Return the
+item list and allocated layout. A NIL X-SPACING requests automatic spacing."
+  (let ((item-list (make-instance record-class
+                                  :x-spacing x-spacing :y-spacing y-spacing
+                                  :initial-spacing initial-spacing
+                                  :n-columns n-columns :n-rows n-rows
+                                  :max-width max-width :max-height max-height
+                                  :row-wise row-wise?
+                                  :equalize-column-widths equalize-column-widths?)))
+    (if body-record
+        (progn
+          (do-with-output-record
+           medium item-list
+           (lambda (record)
+             (declare (ignore record))
+             (funcall continuation item-list)
+             (layout-item-list item-list medium x y)))
+          (add-output-record medium item-list))
+        (call-with-record-group
+         medium item-list
+         (lambda (target)
+           (funcall continuation target)
+           (layout-item-list item-list target x y))))
+    (values item-list (formatted-table-layout item-list))))
 
-(defmethod format-items
-    ((items <sequence>) (sheet <output-recording-mixin>) (object-printer <function>)
-     &key x y x-spacing y-spacing initial-spacing (row-wise? t)
-          n-rows n-columns max-width max-height
-          (record-class <item-list-record>)
-          (cell-align-x :|left|) (cell-align-y :|top|)) (declare (dylan-results (record <item-list-record>)))
-  (formatting-items sheet
-                    :x x :y y :x-spacing x-spacing :y-spacing y-spacing
-                    :initial-spacing initial-spacing :row-wise? row-wise?
-                    :n-rows n-rows :n-columns n-columns
-                    :max-width max-width :max-height max-height
-                    :record-class record-class
-    (local (local-method format-item (item) (declare (dylan-results))
-            (formatting-cell sheet
-                             :align-x cell-align-x
-                             :align-y cell-align-y
-              (object-printer item sheet))))
-    (do format-item items)))
+; Sheet/caret item continuation from the original implementation.
+(defmethod do-formatting-items
+    ((sheet output-recording-mixin) (continuation function)
+     &rest initargs &key x y x-spacing y-spacing initial-spacing
+       n-columns n-rows max-width max-height (row-wise t) (row-wise? row-wise)
+       equalize-column-widths (equalize-column-widths? equalize-column-widths)
+       (record-class 'item-list-record) (move-caret t) (move-caret? move-caret)
+     &allow-other-keys)
+  (let ((filtered (%remove-plist-keys
+                   (remove-record-initargs initargs)
+                   '(:x :y :x-spacing :y-spacing :initial-spacing :n-rows :n-columns
+                     :max-width :max-height :row-wise :row-wise? :equalize-column-widths
+                     :equalize-column-widths? :move-caret :move-caret? :body-record))))
+    (let ((item-list
+            (do-with-output-recording-options
+             sheet
+             (lambda ()
+               (do-with-end-of-line-action
+                sheet
+                (lambda ()
+                  (do-with-end-of-page-action
+                   sheet
+                   (lambda ()
+                     (apply #'do-with-new-output-record
+                            sheet continuation :record-class record-class
+                            :x-spacing (process-spacing-arg sheet x-spacing :horizontal
+                                                            :form :formatting-items)
+                            :y-spacing (or (process-spacing-arg sheet y-spacing :vertical
+                                                                :form :formatting-items) 2)
+                            :initial-spacing initial-spacing :n-columns n-columns :n-rows n-rows
+                            :max-width max-width :max-height max-height :row-wise row-wise?
+                            :equalize-column-widths equalize-column-widths? filtered))
+                   :allow))
+                :allow))
+             :draw nil :record t)))
+      (layout-item-list item-list sheet 0 0)
+      (if (and x y)
+          (%set-sheet-position item-list x y)
+          (multiple-value-bind (x y) (sheet-caret-position sheet)
+            (%set-sheet-position item-list x y)))
+      (recompute-region item-list)
+      (when (and (sheet-drawing-p sheet) (sheet-medium sheet))
+        (replay-output-record item-list (sheet-medium sheet)))
+      (when move-caret? (move-caret-beyond-output-record sheet item-list))
+      item-list)))
+
+(defun %format-items
+    (items medium &key (x 0) (y 0) n-rows n-columns max-width max-height
+                     (x-spacing (unless max-width 0)) (y-spacing 0) initial-spacing (row-wise t)
+                     (record-class 'item-list-record)
+                     (align-x :left) (align-y :top) (cell-align-x align-x) (cell-align-y align-y)
+                     (printer #'princ-to-string) (type-function #'type-of) equalize-column-widths
+                     (min-width 0) (min-height 0))
+  "Record selectable text items. Specify a column or row count, maximum
+height or width, or leave all four unspecified for golden-ratio sizing.
+PRINTER returns a string. For arbitrary drawings use DO-FORMATTING-ITEMS."
+  (flet ((format-item (target)
+           (map nil (lambda (item)
+                      (format-text-cell item target printer type-function
+                                        cell-align-x cell-align-y min-width min-height))
+                items)))
+    (do-formatting-items medium #'format-item
+                         :x x :y y :x-spacing x-spacing :y-spacing y-spacing
+                         :initial-spacing initial-spacing :row-wise row-wise
+                         :n-rows n-rows :n-columns n-columns
+                         :max-width max-width :max-height max-height
+                         :equalize-column-widths equalize-column-widths
+                         :record-class record-class)))
+
+; The two-argument CL printer remains the default.  A third positional function
+; selects the original OBJECT-PRINTER protocol, which draws directly into a cell.
+(defun format-items (items target &rest arguments)
+  (if (and arguments (functionp (first arguments)))
+      (let* ((object-printer (pop arguments))
+             (options (%remove-plist-keys arguments '(:printer :type-function)))
+             (align-x (or (getf arguments :cell-align-x) :left))
+             (align-y (or (getf arguments :cell-align-y) :top)))
+        (flet ((format-item (record)
+                 (declare (ignore record))
+                 (map nil (lambda (item)
+                            (if (typep target 'recording-medium)
+                                (do-formatting-cell
+                                 target
+                                 (lambda (cell-target x y)
+                                   (declare (ignore x y))
+                                   (funcall object-printer item cell-target))
+                                 :align-x align-x :align-y align-y)
+                                (do-formatting-cell
+                                 target (lambda () (funcall object-printer item target))
+                                 :align-x align-x :align-y align-y)))
+                      items)))
+          (apply #'do-formatting-items target #'format-item options)))
+      (apply #'%format-items items target arguments)))

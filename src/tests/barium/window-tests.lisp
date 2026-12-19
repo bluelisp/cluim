@@ -1,0 +1,364 @@
+(load (merge-pathnames "../../barium/bootstrap.lisp" *load-truename*))
+
+(in-package #:cluim.barium)
+
+(defun send-wm-delete (window)
+  ;; Send the same X11 ClientMessage as a window manager, rather than calling
+  ;; Barium's close handler. Xvfb itself does not run a window manager.
+  (let ((xid (barium:widget-xwin window)))
+    (cffi:with-foreign-object (event '(:union barium.xlib::x-event))
+      (cffi:with-foreign-slots ((type barium.xlib::display-ptr barium.xlib::win
+                                 barium.xlib::message-type format)
+                                event (:struct barium.xlib::x-client-message-event))
+        (setf type (cffi:foreign-enum-value 'barium.xlib::x-event-name :client-message)
+              barium.xlib::display-ptr barium::*dpy*
+              barium.xlib::win xid
+              barium.xlib::message-type (barium:intern-atom :wm_protocols)
+              format 32))
+      (let ((data (cffi:foreign-slot-pointer event '(:struct barium.xlib::x-client-message-event)
+                                             'barium.xlib::data)))
+        (dotimes (i 5) (setf (cffi:mem-aref data :long i) 0))
+        (setf (cffi:mem-ref data :long) (barium:intern-atom :wm_delete_window)))
+      (assert (plusp (barium.xlib:send-event barium::*dpy* xid nil 0 event)))
+      (barium.xlib:flush barium::*dpy*))))
+
+(define-condition setup-failure (error) ())
+
+(defun test-windows ()
+  (let* ((pane (make-instance 'drawing-pane :display-function
+                              (lambda (sheet medium region)
+                                (declare (ignore sheet region))
+                                (draw-line medium 1 1 10 10 :color +red+))))
+         (other-pane (make-instance 'drawing-pane))
+         (first (make-instance 'simple-frame :title "First" :layout pane))
+         (second (make-instance 'simple-frame :title "Second"
+                                :layout (make-instance 'row-layout :children (list other-pane))))
+         (bad (make-instance 'simple-frame :layout (make-instance 'label)))
+         (phase :fail) (painted nil) (windows nil) (widgets nil) (tables nil))
+    (labels ((open-window (port frame)
+               (let ((window (native-window port frame))
+                     (table (native-widgets port frame)))
+                 (assert (eq frame (window-frame port window)))
+                 (push window windows)
+                 (push table tables)
+                 (maphash (lambda (sheet widget)
+                            (assert (eq frame (sheet-frame sheet)))
+                            (push widget widgets)) table)
+                 (cond
+                   ((eq frame bad) (error 'setup-failure))
+                   ((eq frame first)
+                    (barium:add-event-source
+                     (barium-base:make-deferred-lambda (5) (error "Window test timed out: ~S" phase)))
+                    (case phase
+                      (:relaunch (exit-frame first) (exit-frame first))
+                      (otherwise
+                       (start-frame second)
+                       (assert (eq (frame-port second) port))
+                       (capture-pointer other-pane)
+                       (setf (frame-input-focus second) other-pane)
+                       #+sb-thread
+                       (assert (sb-thread:join-thread
+                                (sb-thread:make-thread
+                                 (lambda ()
+                                   (handler-case (progn (exit-frame second) nil)
+                                     (error () t))))))
+                       (when (eq phase :fail) (error 'setup-failure))
+                       (assert (handler-case (progn (start-frame bad) nil) (setup-failure () t)))
+                       (assert (null (frame-port bad)))
+                       (assert (= 2 (hash-table-count (window-frames port))))))))))
+             (painted-sheet (sheet)
+               (pushnew sheet painted)
+               (case phase
+                 (:paint-failure (error 'setup-failure))
+                 (:both
+                  (when (= 2 (length painted))
+                    (setf phase :closing)
+                    (let ((window (native-window *port* first)))
+                      (barium:with-event (window barium:destroy-notify-event ())
+                        ;; Queue the check after all other destruction listeners.
+                        (barium:add-event-source
+                         (barium-base:make-deferred-lambda (1/100)
+                           (assert (null (frame-port first)))
+                           (assert (eq (frame-port second) *port*))
+                           (assert (= 1 (hash-table-count (window-frames *port*))))
+                           (setf phase :survivor)
+                           (barium:resize (native-window *port* second) 350 220)
+                           (repaint (frame-layout second)))))
+                      (send-wm-delete window)
+                      (send-wm-delete window))))
+                 (:survivor
+                  (assert (eq sheet other-pane))
+                  (when (= 350 (nth-value 2 (sheet-bounds sheet)))
+                    (assert (= 350 (frame-width second)))
+                    (assert (= 220 (frame-height second)))
+                    (setf phase :done)
+                    (exit-frame second)
+                    (exit-frame second)))))
+             (clean (port)
+               (assert (null (port-session port)))
+               (assert (zerop (hash-table-count (window-frames port))))
+               (assert (zerop (hash-table-count (frame-states port))))
+               (assert (notany #'frame-port (list first second bad)))
+               (assert (null (pointer-capture second)))
+               (assert (null (frame-input-focus second)))
+               (assert (notany #'barium:widget-xwin windows))
+               (assert (notany #'barium:widget-xwin widgets))
+               (assert (every (lambda (table) (zerop (hash-table-count table))) tables))))
+      (let ((port (make-instance 'barium-port :on-open #'open-window :on-paint #'painted-sheet)))
+        (assert (handler-case (progn (start-frame first :port port) nil) (setup-failure () t)))
+        (clean port)
+        (setf phase :paint-failure)
+        (assert (handler-case (progn (start-frame first :port port) nil) (setup-failure () t)))
+        (clean port)
+        (setf phase :both painted nil)
+        (start-frame first :port port)
+        (assert (eq phase :done))
+        (clean port)
+        (setf phase :relaunch)
+        (start-frame first :port port)
+        (clean port)))))
+
+(defun test-live-widget-tree (observer)
+  (let* ((pane (make-instance 'drawing-pane))
+         (button (make-instance 'push-button :label "Live"))
+         (branch (make-instance 'viewport :child (make-instance 'row-layout
+                                                                :children (list pane button))))
+         (other-view (make-instance 'viewport :child (make-instance 'row-layout)))
+         (root (make-instance 'row-layout :children (list other-view)))
+         (frame (make-instance 'simple-frame :layout root :width 320 :height 160))
+         (phase :add) old-view old-canvas old-button new-canvas)
+    (flet ((open-window (port owner)
+             (declare (ignore owner))
+             (let* ((window (native-window port frame))
+                    (widgets (native-widgets port frame))
+                    (retained (gethash other-view widgets)))
+               (assert (= 1 (hash-table-count widgets)))
+               (barium:add-event-source
+                (barium-base:make-deferred-lambda (5) (error "Live widget test timed out: ~S" phase)))
+               (barium:add-event-source
+                (barium-base:make-deferred-lambda (1/100)
+                  (add-child root branch)
+                  (setf old-view (gethash branch widgets)
+                        old-canvas (gethash pane widgets)
+                        old-button (gethash button widgets))
+                  (assert (eq retained (gethash other-view widgets)))
+                  (assert (eq window (barium:widget-parent old-view)))
+                  (assert (eq old-view (barium:widget-parent old-canvas)))
+                  (assert (eq old-view (barium:widget-parent old-button)))))))
+           (painted-sheet (sheet)
+             (unless (eq pane sheet) (return-from painted-sheet))
+             (let* ((port (frame-port frame))
+                    (widgets (native-widgets port frame)))
+               (case phase
+                 (:add
+                  ;; A queued draw can run before X has mapped the window.
+                  (when (barium::widget-mapped (native-window port frame))
+                    ;; Retire a subtree from inside its own buffered draw callback.
+                    (setf phase :reparent)
+                    (capture-pointer pane)
+                    (setf (frame-input-focus frame) button)
+                    (let ((pointer (port-pointer port))
+                          ;; This layout grabs on the top-level window, which
+                          ;; remains mapped when the grabbed sheet is removed.
+                          (grab-target (sheet-child branch)))
+                      (flet ((observer-grab ()
+                               (barium.xlib:grab-pointer observer
+                                                         (barium:widget-xwin (native-window port frame))
+                                                         nil 0 :async :async 0 0 0)))
+                        (setf (pointer-grabbed-p pointer) grab-target)
+                        (assert (eq grab-target (pointer-grabbed-p pointer)))
+                        (assert (eq :already-grabbed (observer-grab)))
+                        (remove-child root branch)
+                        (assert (null (pointer-grabbed-p pointer)))
+                        (barium.xlib:sync barium::*dpy* nil)
+                        (assert (eq :grab-success (observer-grab)))
+                        (barium.xlib:ungrab-pointer observer 0)
+                        (barium.xlib:sync observer nil)))
+                    (assert (null (pointer-capture frame)))
+                    (assert (null (frame-input-focus frame)))
+                    (assert (= 1 (hash-table-count widgets)))
+                    (assert (barium:widget-xwin old-canvas))
+                    (add-child (sheet-child other-view) branch)
+                    (let ((new-view (gethash branch widgets)))
+                      (setf new-canvas (gethash pane widgets))
+                      (assert (not (eq old-view new-view)))
+                      (assert (not (eq old-canvas new-canvas)))
+                      (assert (eq (gethash other-view widgets) (barium:widget-parent new-view)))
+                      (assert (eq new-view (barium:widget-parent new-canvas)))
+                      (relayout-frame frame))
+                    (assert (eq new-canvas (gethash pane widgets)))))
+                 (:reparent
+                  (let ((width (nth-value 2 (sheet-bounds pane))))
+                    (when (and (plusp width) (= width (barium:get-width new-canvas)))
+                      (setf phase :done)
+                      (exit-frame frame))))))))
+      (start-frame frame :port (make-instance 'barium-port :on-open #'open-window
+                                                           :on-paint #'painted-sheet)))
+    (assert (eq phase :done))
+    (assert (notany #'barium:widget-xwin (list old-view old-canvas old-button new-canvas)))))
+
+(defun test-hidden-stack-widgets ()
+  (let* ((first (make-instance 'label :label "First page"))
+         (second (make-instance 'label :label "Hidden page"))
+         (stack (make-instance 'stack-layout :children (list first)))
+         (frame (make-instance 'simple-frame :layout stack :width 200 :height 40)))
+    (start-frame
+     frame :port
+     (make-instance 'barium-port :on-open
+                    (lambda (port owner)
+                      (declare (ignore owner))
+                      (add-child stack second)
+                      (let* ((widgets (native-widgets port frame))
+                             (hidden (gethash second widgets)))
+                        (assert (barium:widget-xwin hidden))
+                        (assert (eq first (stack-layout-mapped-page stack)))
+                        (setf (stack-layout-mapped-page stack) second)
+                        (assert (eq second (stack-layout-mapped-page stack)))
+                        (assert (eq hidden (gethash second widgets))))
+                      (exit-frame frame))))))
+
+(defun click-native-widget (widget)
+  (uiop:run-program (list "xdotool" "mousemove" "--window"
+                          (write-to-string (barium:widget-xwin widget))
+                          (write-to-string (floor (barium:get-width widget) 2))
+                          (write-to-string (floor (barium:get-height widget) 2))
+                          "click" "1")))
+
+(defun test-file-choosers (directory)
+  (let* ((input (merge-pathnames "readme.txt" directory))
+         (output (merge-pathnames "new file.txt" directory))
+         (subdirectory (ensure-directories-exist (merge-pathnames "sub/" directory)))
+         (port nil)
+         (owner nil)
+         (dialog nil)
+         (button nil)
+         (completed-p nil))
+    (dolist (name '("readme.txt" "ignored.log"))
+      (with-open-file (stream (merge-pathnames name directory) :direction :output)
+        (write-line "existing" stream)))
+    (labels ((later-in-dialog (title function)
+               (call-after-port-delay
+                port 1/5
+                (lambda ()
+                  (setf dialog (first barium::*modal-stack*))
+                  (assert (and dialog (equal (barium::window-title dialog) title)))
+                  (assert (eq (barium::transient-for dialog) (native-window port owner)))
+                  (assert (not (frame-enabled-p owner)))
+                  (funcall function))))
+             (press-button (caption)
+               (click-native-widget
+                (chooser-widget dialog 'barium:button
+                                (lambda (item) (equal (barium:get-text item) caption)))))
+             (run-pickers (gadget)
+               (later-in-dialog
+                "Filtered Open"
+                (lambda ()
+                  (let ((listbox (chooser-widget dialog 'barium:listbox)))
+                    (assert (equal (barium:get-items listbox) '("readme.txt" "sub/")))
+                    (barium:set-selected listbox 0))
+                  (press-button "Open")))
+               (assert (equal (multiple-value-list
+                               (choose-file :owner gadget :title "Filtered Open" :default directory
+                                            :filters #(#("Logs" "*.log") #("Text" "*.txt" "*.text"))
+                                            :default-filter 1))
+                              (list (namestring input) 1)))
+               (assert (frame-enabled-p owner))
+               (assert (null (barium:widget-xwin dialog)))
+               (later-in-dialog
+                "Save File"
+                (lambda ()
+                  (let ((entry (chooser-widget dialog 'barium:entry
+                                               (lambda (candidate)
+                                                 (not (typep (barium:widget-parent candidate)
+                                                             'barium:combobox))))))
+                    (click-native-widget entry)
+                    (later-in-dialog
+                     "Save File"
+                     (lambda ()
+                       (uiop:run-program '("xdotool" "type" "new file"))
+                       (uiop:run-program '("xdotool" "key" "Return")))))))
+               (assert (equal (choose-file :frame owner :direction :output :default directory
+                                           :default-type "txt")
+                              (namestring output)))
+               (assert (null (probe-file output)))
+               (later-in-dialog
+                "Save File"
+                (lambda ()
+                  (press-button "Save")
+                  (later-in-dialog "Replace File?" (lambda () (press-button "Cancel")))))
+               (assert (null (choose-file :direction :output :default input)))
+               (later-in-dialog
+                "Save File"
+                (lambda ()
+                  (press-button "Save")
+                  (later-in-dialog "Replace File?" (lambda () (press-button "Replace")))))
+               (assert (equal (choose-file :direction :output :default input) (namestring input)))
+               (later-in-dialog
+                "Choose Directory"
+                (lambda ()
+                  (let ((listbox (chooser-widget dialog 'barium:listbox)))
+                    (assert (equal (barium:get-items listbox) '("sub/")))
+                    (barium:set-selected listbox 0)
+                    (uiop:run-program (list "xdotool" "windowfocus"
+                                            (write-to-string (barium:widget-xwin listbox)) "key" "Return")))
+                  (later-in-dialog
+                   "Choose Directory"
+                   (lambda ()
+                     (assert (null (barium:get-items (chooser-widget dialog 'barium:listbox))))
+                     (press-button "Select")))))
+               (assert (equal (choose-directory :owner owner :default directory)
+                              (namestring subdirectory)))
+               (later-in-dialog
+                "Choose Directory"
+                (lambda ()
+                  (barium:set-selected (chooser-widget dialog 'barium:listbox) 0)
+                  (press-button "Select")))
+               (assert (equal (choose-directory :default directory) (namestring subdirectory)))
+               (later-in-dialog "Open File" (lambda () (send-wm-delete dialog)))
+               (assert (equal (multiple-value-list (choose-file :default input)) '(nil nil)))
+               (assert (frame-enabled-p owner))
+               (let ((window (native-window port owner)))
+                 (assert (null (gethash 'barium:file-chooser-closed-event
+                                        (slot-value window 'barium::listeners))))
+                 (later-in-dialog "Choose Directory" (lambda () (send-wm-delete window))))
+               (assert (null (choose-directory :default directory)))
+               (assert (null (barium:widget-xwin dialog)))
+               (assert (frame-enabled-p owner))
+               (setf completed-p t)))
+      (setf button (make-instance 'push-button :label "Pick files" :activate-callback #'run-pickers)
+            owner (make-instance 'simple-frame :title "Picker owner" :layout button)
+            port (make-instance 'barium-port :on-open
+                                (lambda (port frame)
+                                  (call-after-port-delay
+                                   port 12 (lambda () (error "File chooser timed out at ~S." dialog)))
+                                  (call-after-port-delay
+                                   port 1/5
+                                   (lambda ()
+                                     (click-native-widget (gethash button (native-widgets port frame))))))))
+      (start-frame owner :port port)
+      (assert completed-p))))
+
+(defun test-standalone-file-chooser (directory)
+  (let* ((arguments '("8" "xdotool" "search" "--sync" "--onlyvisible" "--name"
+                      "^Standalone Picker$" "windowfocus" "key" "Escape"))
+         (driver #+sbcl (sb-ext:run-program "timeout" arguments :search t :wait nil)
+                 #+ccl (ccl:run-program "timeout" arguments :wait nil)))
+    (assert (null (choose-directory :title "Standalone Picker" :default directory)))
+    #+sbcl (assert (zerop (sb-ext:process-exit-code (sb-ext:process-wait driver))))
+    #+ccl (progn (ccl::external-process-wait driver)
+                 (assert (zerop (nth-value 1 (ccl:external-process-status driver)))))))
+
+;; Keep Xvfb from resetting between independent display sessions.
+(barium.xlib:with-current-display observer
+  (test-windows)
+  (test-live-widget-tree observer)
+  (test-hidden-stack-widgets)
+  (let ((directory (uiop:ensure-directory-pathname
+                    (uiop:run-program '("mktemp" "-d" "-t" "cluim-picker.XXXXXXXX")
+                                      :output '(:string :stripped t)))))
+    (unwind-protect
+         (progn
+           (test-file-choosers directory)
+           (test-standalone-file-chooser directory))
+      (uiop:delete-directory-tree directory :validate t))))
+(format t "~&Barium window lifecycle, live tree and file chooser tests passed.~%")

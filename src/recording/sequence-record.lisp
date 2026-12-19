@@ -5,219 +5,159 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim)
+
+(export '(sequence-record sequence-output-history output-record-children record-vector))
+
 ;/ Sequence output record
 
 ; The Z-ordering of the children is that earlier elements are lower in
 ; the stack.  That is, the last (most recently added) element in '%children'
 ; is at the top.
-(defclass <sequence-record> (<basic-composite-record>) ((dylan-slot
-  sealed slot %children = nil)) (declare (dylan-modifiers open abstract)))
+(defclass sequence-record (basic-composite-record)
+  ((children :initform (make-array 0 :adjustable t :fill-pointer 0) :reader record-vector)))
 
-(defclass <concrete-sequence-record> (<sequence-record>) () (declare (dylan-modifiers sealed)))
+(defmethod initialize-instance :after ((record sequence-record) &key children)
+  (when children (setf (sheet-children record) children)))
 
-(defmethod make
-    ((class (eql <sequence-record>)) &rest initargs &key &allow-other-keys) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (pane <concrete-sequence-record>)))
-  (apply make <concrete-sequence-record> initargs))
+(defmethod sheet-children ((record sequence-record))
+  (copy-seq (record-vector record)))
 
-(define-domain make sealed singleton (<concrete-sequence-record>))
-(define-domain initialize sealed <concrete-sequence-record>)
-
-(define-output-record-constructor <sequence-record>
-    &key children , parent , sheet , region , transform
-  :children children , :parent parent , :sheet sheet ,
-  :region region , :transform transform
-end)
-
-(defmethod initialize ((record <sequence-record>) &key sheet children)
-  (ignore sheet)
-  (next-method)
-  (when children
-    (loop for child in children do
-      (add-child record child))))
-
-(defmethod sheet-children
-    ((record <sequence-record>)) (declare (dylan-results (children <vector>)))
-  (let ((children (%children record))))
-  (dylan-case
-    (eq children nil) => (vector)
-    (output-record? children) => (vector children)
-    otherwise => children))
-
-;--- Do we need a fast way to clear an output record?
-(defmethod sheet-children-setter
-    ((children <vector>) (record <sequence-record>)) (declare (dylan-results (children <vector>)))
-  (loop until (empty? (%children record)) do
-    (remove-child record (aref (%children record) 0)))
-  (setf (funcall ; Reset the region before adding the new children
-  sheet-region record) (set-box-edges (sheet-region record) 0 0 0 0))
-  (loop for child in children do
-    (add-child record child))
+(defmethod (setf sheet-children) (children (record sequence-record))
+  ;--- Do we need a fast way to clear an output record?
+  (loop until (zerop (length (record-vector record))) do
+    (remove-child record (aref (record-vector record) 0)))
+  ; Reset the region before adding the new children
+  (setf (slot-value record 'region) (make-bounding-box 0 0 0 0))
+  (map nil (lambda (child) (add-child record child)) children)
   children)
 
-(defmethod sheet-child-count
-    ((record <sequence-record>) &key fast?) (declare (dylan-results (count <integer>)))
-  (ignore fast?)
-  (let ((children (%children record))))
-  (dylan-case
-    (eq children nil) => 0
-    (output-record? children) => 1
-    otherwise => (size children)))
+(defmethod sheet-child-count ((record sequence-record) &key fast)
+  (declare (ignore fast))
+  (length (record-vector record)))
 
-(defmethod sheet-element
-    ((record <sequence-record>) index) (declare (dylan-results (record (false-or <output-record>))))
-  (let ((children (%children record))))
-  (dylan-case
-    (eq children nil) => nil
-    (output-record? children) => (cond ((zero? index) children) (t nil))
-    otherwise => (aref children index)))
+(defmethod sheet-element ((record sequence-record) index)
+  (let ((children (record-vector record)))
+    (and (<= 0 index) (< index (length children)) (aref children index))))
 
-(defmethod do-add-child
-    ((record <sequence-record>) (child <sheet>) &key (index :|end|)) (declare (dylan-results))
-  (let ((children (%children record))))
-  (dylan-case
-    (eq children nil) =>
-      (setf (%children record) child)
-    (output-record? children) =>
-      (let ((old-child children)))
-      (let ((new-children (make <stretchy-vector>))) (declare (dylan-type new-children <stretchy-object-vector>)))
-      ; Upgrade the single child to a vector, getting the order
-      ; of the (now two) children correct
-      (dylan-case
-        (or (equal index :|end|) (> index 0)) =>
-          (add! new-children old-child)
-          (add! new-children child)
-        otherwise =>
-          (add! new-children child)
-          (add! new-children old-child))
-      (setf (%children record) new-children)
-    otherwise =>
-      (insert-at! children child index)))
+; Upgrade the single child to a vector, getting the order
+; of the (now two) children correct
+;; The CL representation starts with an empty vector.
+(defun sequence-insert-at (vector item index)
+  (let* ((length (length vector))
+         (at (case index (:start 0) (:end length) (otherwise index))))
+    (check-type at (integer 0 *))
+    (assert (<= at length) () "Invalid output-record child index ~S" index)
+    (vector-push-extend nil vector)
+    (loop for i downfrom (1- (length vector)) above at do
+      (setf (aref vector i) (aref vector (1- i))))
+    (setf (aref vector at) item))
+  vector)
 
-(defmethod do-remove-child
-    ((record <sequence-record>) (child <sheet>)) (declare (dylan-results))
-  (let ((children (%children record))))
-  (dylan-case
-    (eq children nil) =>
-      nil
-    (output-record? children) =>
-      (when (eq children child)
-        (setf (%children record) nil))
-    otherwise =>
-      (remove! (%children record) child)))
+(defmethod do-add-child ((record sequence-record) (child output-record)
+                         &key (index :end) &allow-other-keys)
+  (sequence-insert-at (record-vector record) child index)
+  (values))
 
-(defmethod do-replace-child
-    ((record <sequence-record>) (old-child <sheet>) (new-child <sheet>)) (declare (dylan-results))
-  (substitute! (%children record) old-child new-child))
+(defmethod do-remove-child ((record sequence-record) (child output-record))
+  (let* ((children (record-vector record))
+         (index (position child children :test #'eq)))
+    (when index
+      (loop for i from index below (1- (length children)) do
+        (setf (aref children i) (aref children (1+ i))))
+      (vector-pop children)))
+  (values))
 
+(defmethod do-replace-child ((record sequence-record) (old-child output-record)
+                             (new-child output-record))
+  (let ((index (position old-child (record-vector record) :test #'eq)))
+    (assert index () "The record ~S is not a child of ~S" old-child record)
+    (setf (aref (record-vector record) index) new-child))
+  (values))
 
-(defmethod do-sheet-children
-    ((function <function>) (record <sequence-record>)
-     &key (z-order <z-order> nil)) (declare (dylan-results))
-  (let ((children (%children record))))
-  (dylan-case
-    (eq children nil) =>
-      nil
-    (output-record? children) =>
-      (function children)
-    otherwise =>
-      (let ((iteration-protocol (cond ((eq z-order :|top-down|) top-down-iteration-protocol)
-          (t bottom-up-iteration-protocol)))))
-      (loop for child :: <sheet> in children using iteration-protocol do
-        (function child))))
+(defun output-record-children (record)
+  (sheet-children record))
 
+(defmethod do-sheet-children (function (record sequence-record) &key z-order)
+  (check-type z-order z-order)
+  (let ((children (record-vector record)))
+    (if (eq z-order :top-down)
+        (loop for i downfrom (1- (length children)) to 0 do (funcall function (aref children i)))
+        (map nil function children)))
+  (values))
+
+; Breadth-first recursive in the historical comment; actually depth-first preorder.
 ; Breadth-first recursive...
-(defmethod do-sheet-tree
-    ((function <function>) (record <sequence-record>)) (declare (dylan-results))
-  (dynamic-extent function)
-  (function record)
-  (let ((children (%children record))))
-  (dylan-case
-    (eq children nil) =>
-      nil
-    (output-record? children) =>
-      (do-sheet-tree function children)
-    otherwise =>
-      (without-bounds-checks
-        (loop for i :: <integer> from 0 below size (children) do
-          (let ((child (aref children i))))
-          (do-sheet-tree function child)))))
-
+;; The walk visits the parent followed by each complete subtree.
+(defmethod do-sheet-tree (function (record sequence-record))
+  (funcall function record)
+  (map nil (lambda (child) (do-sheet-tree function child)) (record-vector record))
+  (values))
 
 ; X and Y are in the coordinate system of the sequence record
-(defmethod do-children-containing-position
-    ((function <function>) (record <sequence-record>) (x <real>) (y <real>)) (declare (dylan-results))
-  (let ((children (%children record))))
-  (dylan-case
-    (eq children nil) =>
-      nil
-    (output-record? children) =>
-      (let ((child children)))
-      (multiple-value-bind (left top right bottom) (box-edges child))
-      (transform-coordinates! (sheet-transform child) left top right bottom)
-      (when (ltrb-contains-position? left top right bottom x y)
-        (function child))
-    otherwise =>
-      ; Walk from the top to the bottom of the Z-ordering
-      (without-bounds-checks
-        (loop for i :: <integer> from size (children) - 1 to 0 by -1 do
-          (let ((child (aref children i))))
-          (multiple-value-bind (left top right bottom) (box-edges child))
-          (transform-coordinates! (sheet-transform child) left top right bottom)
-          (when (ltrb-contains-position? left top right bottom x y)
-            (function child))))))
+(defmethod do-children-containing-position (function (record sequence-record) x y)
+  ; Walk from the top to the bottom of the Z-ordering
+  (let ((children (record-vector record)))
+    (loop for i downfrom (1- (length children)) to 0 do
+      (let ((child (aref children i)))
+        (multiple-value-bind (left top right bottom) (sheet-edges child)
+          (when (ltrb-contains-position-p left top right bottom x y)
+            (funcall function child))))))
+  (values))
 
 ; The region is in the coordinate system of the sequence record
 (defmethod do-children-overlapping-region
-    ((function <function>) (record <sequence-record>) (region <region>)) (declare (dylan-results))
-  (let ((children (%children record))))
-  (dylan-case
-    (eq children nil) =>
-      nil
-    (output-record? children) =>
-      (let ((child children)))
-      (cond ((everywhere? region)
-        (function child))
-      (t
-        (multiple-value-bind (left top right bottom) (box-edges region))
-        (multiple-value-bind (cleft ctop cright cbottom) (box-edges child))
-        (transform-coordinates! (sheet-transform child)
-                               cleft ctop cright cbottom)
-        (when (ltrb-intersects-ltrb? left top right bottom
-                                    cleft ctop cright cbottom)
-          (function child))))
-    otherwise =>
-      (cond ((everywhere? region)
-        (do function children))
-      (t
-        (multiple-value-bind (left top right bottom) (box-edges region))
-        ; Walk from the bottom to the top of the Z-ordering
-        (without-bounds-checks
-          (loop for i :: <integer> from 0 below size (children) do
-            (let ((child (aref children i))))
-            (multiple-value-bind (cleft ctop cright cbottom) (box-edges child))
-            (transform-coordinates! (sheet-transform child)
-                                   cleft ctop cright cbottom)
-            (when (ltrb-intersects-ltrb? left top right bottom
-                                        cleft ctop cright cbottom)
-              (function child))))))))
+    (function (record sequence-record) (region region))
+  (cond ((everywhere-p region)
+         (map nil function (record-vector record)))
+        ((not (region-empty-p region))
+         (multiple-value-bind (left top right bottom) (box-edges region)
+           ; Walk from the bottom to the top of the Z-ordering
+           (map nil (lambda (child)
+                      (multiple-value-bind (cleft ctop cright cbottom) (sheet-edges child)
+                        (when (ltrb-intersects-ltrb-p left top right bottom
+                                                      cleft ctop cright cbottom)
+                          (funcall function child))))
+                (record-vector record)))))
+  (values))
 
-(defmethod do-raise-sheet
-    ((parent <sequence-record>) (record <output-record>) &key activate?) (declare (dylan-results))
-  (ignore activate?)
-  (remove! (%children parent) record)
-  (insert-at! (%children parent) record :|start|))
+(defmethod do-raise-sheet ((parent sequence-record) (record output-record) &key activate)
+  (declare (ignore activate))
+  ; Earlier children are lower, so raising moves the child to the end.
+  (let ((children (record-vector parent)))
+    (do-remove-child parent record)
+    (vector-push-extend record children))
+  (values))
 
-(defmethod do-lower-sheet
-    ((parent <sequence-record>) (record <output-record>)) (declare (dylan-results))
-  (remove! (%children parent) record)
-  (insert-at! (%children parent) record :|end|))
+(defmethod do-lower-sheet ((parent sequence-record) (record output-record))
+  (let ((children (record-vector parent)))
+    (do-remove-child parent record)
+    (sequence-insert-at children record :start))
+  (values))
 
+(defmethod replay-output-record
+    ((record sequence-record) medium &key (transform +identity-transform+) clip)
+  (let ((transform (compose-transforms transform (sheet-transform record))))
+    (do-sheet-children
+     (lambda (child) (replay-output-record child medium :transform transform :clip clip))
+     record :z-order :bottom-up))
+  record)
+
+(defmethod hit-test-output-record
+    ((record sequence-record) x y &key (transform +identity-transform+) clip medium)
+  (let ((transform (compose-transforms transform (sheet-transform record))))
+    (do-sheet-children
+     (lambda (child)
+       (let ((hit (hit-test-output-record child x y :transform transform :clip clip :medium medium)))
+         (when hit (return-from hit-test-output-record hit))))
+     record :z-order :top-down))
+  nil)
+
+(defmethod clear-output-history ((record sequence-record))
+  (setf (sheet-children record) #())
+  record)
 
 ;/ Sequence output history
 
-(defclass <sequence-output-history>
-  (<output-history-mixin> <sequence-record>) () (declare (dylan-modifiers sealed)))
-
-(define-domain make sealed singleton (<sequence-output-history>))
-(define-domain initialize sealed <sequence-output-history>)
+(defclass sequence-output-history (output-history-mixin sequence-record) ())

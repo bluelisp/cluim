@@ -5,14 +5,10 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-library duim-extended-geometry
-  use dylan
+(defpackage #:cluim.extended-geometry
+  (:use #:cl #:cluim)
+  (:nicknames #:duim-extended-geometry))
 
-  use duim-utilities
-  use duim-geometry
-  use duim-dcs
-  use duim-sheets
-  use duim-graphics
-
-  export duim-extended-geometry
-  export duim-extended-geometry-internals)
+(defpackage #:cluim.extended-geometry-internals
+  (:use #:cl #:cluim.utilities #:cluim.geometry-internals #:cluim.extended-geometry)
+  (:nicknames #:duim-extended-geometry-internals))

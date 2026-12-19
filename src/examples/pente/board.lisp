@@ -5,321 +5,212 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim.pente)
+
 ; Constants
 
-(defparameter *pente-square-size* 40 (declare (dylan-type *pente-square-size* <integer>)))
-(defparameter *rows* 9 (declare (dylan-type *rows* <integer>)))
-(defparameter *columns* 9 (declare (dylan-type *columns* <integer>)))
+(defparameter *pente-square-size* 40)
+(defparameter *rows* 9)
+(defparameter *columns* 9)
 
-(defconstant $directions (vector (vector -1 -1) (vector 0 -1) (vector 1 -1)
-      (vector -1 0) (vector 1 0)
-      (vector -1 1) (vector 0 1) (vector 1 1)))
+(defparameter *directions*
+  #(#(-1 -1) #(0 -1) #(1 -1)
+    #(-1  0)         #(1  0)
+    #(-1  1) #(0  1) #(1  1)))
 
-(defconstant $capture-masks
-  (progn
-    (let ((masks (make <array> :dimensions (list 2)))))
-    (setf (aref masks 0) 1221)
-    (setf (aref masks 1) 2112)
-    masks))
-
-(defconstant $five-in-a-row-masks
-  (progn
-    (let ((masks (make <array> :dimensions (list 2)))))
-    (setf (aref masks 0) 11111)
-    (setf (aref masks 1) 22222)
-    masks))
+(defparameter *capture-masks* #(1221 2112))
+(defparameter *five-in-a-row-masks* #(11111 22222))
 
 ; Current player = 1 or 2
-(defconstant <turn> (limited <integer> :min 1 :max 2))
+(deftype turn () '(integer 1 2))
 
-(defclass <pente-game> (<object>) ((dylan-slot
-  slot pente-board :: false-or (<simple-object-vector>) = nil ,
-    :init-keyword :pente-squares) (dylan-slot
-  slot turn :: <turn> = 1 ,
-    :init-keyword :turn) (dylan-slot
-  constant slot captures :: <array> = make (<array> , :dimensions #(2)) ,
-    :init-keyword :captures) (dylan-slot
-  slot game-over? :: <boolean> = nil)))
+(defclass pente-game ()
+  ((board :initarg :pente-squares :initform nil :accessor pente-board)
+   (turn :initarg :turn :initform 1 :type turn :accessor turn)
+   (captures :initarg :captures :initform (vector 0 0) :reader captures)
+   (game-over-p :initform nil :accessor game-over-p)))
 
-(defmethod initialize ((game <pente-game>) &key)
-  (next-method)
-  (setf (aref (captures game) 0) 0)
-  (setf (aref (captures game) 1) 0))
-
-(defconstant <square-occupied> (false-or <turn>))
+(deftype square-occupied () '(or null turn))
 
 ; Code related to drawing and mainting a single pente square
 
-(defclass <pente-square-pane> (<simple-pane>) ((dylan-slot
-  constant slot square-coordinates :: <vector> ,
-    :init-keyword :coordinates) (dylan-slot
-  slot square-occupied :: <square-occupied> = nil) (dylan-slot
-  constant slot square-color :: <color> = $white ,
-    :init-keyword :color)))
+(defclass pente-square-pane (drawing-pane)
+  ((coordinates :initarg :coordinates :reader square-coordinates)
+   (occupied :initform nil :type square-occupied :accessor square-occupied)
+   (color :initarg :color :initform +white+ :reader square-color))
+  (:default-initargs :width *pente-square-size* :height *pente-square-size*
+                     :accepts-focus-p nil))
 
-(defmethod square-value ((square <pente-square-pane>)) (declare (dylan-modifiers inline))
- (declare (dylan-results (piece-value <integer>)))
+(defun square-value (square)
   (or (square-occupied square) 0))
 
 ; Sets a pente square to either blank, player 1, or player 2;
 
-(defmethod pente-square-setter
-    ((value <square-occupied>) (square <pente-square-pane>))
- (declare (dylan-results))
+(defun pente-square-setter (value square)
   (setf (square-occupied square) value)
-  (cond ((sheet-mapped? square)
-    (repaint-sheet square $everywhere))))
+  (repaint square))
 
 ; Paints a pente piece (on top of the already painted square)
 
-(defmethod draw-pente-piece
-    ((pente-square <pente-square-pane>) (medium <medium>))
- (declare (dylan-results))
-  (when (square-occupied pente-square)
-    (multiple-value-bind (left top right bottom) (box-edges pente-square))
-    (let ((half-width (floor/ (- right left) 2))))
-    (let ((half-height (floor/ (- bottom top) 2))))
-    (let ((x-radius (floor/ (- right left) 3))))
-    (let ((y-radius (floor/ (- bottom top) 3))))
-    (let ((color (dylan-select square-occupied (pente-square)
-                  1 => $red
-                  2 => $blue
-                  otherwise => $background))))
-    (with-drawing-options medium :brush color
-      (draw-ellipse medium (+ left half-width) (+ top half-height)
-                   x-radius 0 0 y-radius :filled? t)
-      ;draw-circle(medium, left + half-width, top + half-height,
-        ;          radius, filled: #t)
-    )))
+(defun draw-pente-piece (square medium width height)
+  (when (square-occupied square)
+    (with-drawing-options (medium :brush (ecase (square-occupied square)
+                                          (1 +red+) (2 +blue+)))
+      (draw-ellipse medium (floor width 2) (floor height 2)
+                    (floor width 3) 0 0 (floor height 3) :filled t))))
 
 ; Paints a single pente-square
 
-(defmethod handle-repaint
-    ((square <pente-square-pane>) (medium <medium>) (region <region>))
- (declare (dylan-results))
-  (debug-message "repainting")
-  (multiple-value-bind (left top right bottom) (box-edges square))
-  (with-drawing-options medium :brush (default-background square)
-    (draw-rectangle medium left top right bottom :filled? t))
-  (with-drawing-options medium :brush (square-color square)
-    (let ((middlex (floor/ (- right left) 2))))
-    (let ((middley (floor/ (- bottom top) 2))))
-    (draw-line medium middlex top middley bottom)
-    (draw-line medium left middley right middley))
-  (cond ((square-occupied square)
-    (draw-pente-piece square medium))))
+(defmethod paint-sheet ((square pente-square-pane) (medium medium) region)
+  (declare (ignore region))
+  (multiple-value-bind (width height) (sheet-size square)
+    (draw-rectangle medium 0 0 width height :filled t :color (make-gray-color 0.40))
+    (with-drawing-options (medium :brush (square-color square))
+      (let ((x (floor width 2)) (y (floor height 2)))
+        (draw-line medium x 0 x height)
+        (draw-line medium 0 y width y)))
+    (draw-pente-piece square medium width height)))
 
 
 ; If someone clicks on the pente board. . .
 
-(defmethod handle-event
-    ((pente-square <pente-square-pane>) (event <button-release-event>))
- (declare (dylan-results))
-  (let ((frame (sheet-frame pente-square))))
-  (cond (frame
-    (cond ((game-over? (game frame))
-      (beep pente-square))
-    ((and (eq (event-button event) $left-button)
-              (not (square-occupied pente-square)))
-      (add-pente-piece-to-board pente-square frame))))))
+(defmethod handle-event ((square pente-square-pane) (event button-release-event))
+  (let ((frame (sheet-frame square)))
+    (when (and frame (= (cluim::button-mask (event-button event)) +left-button+))
+      (cond ((game-over-p (game frame)) (cluim::beep square))
+            ((not (square-occupied square))
+             (add-pente-piece-to-board square frame)))
+      t)))
 
 
 ; Pente game class - keeps track of board, turn, number of captures
 
 ; Pente frame
 
-(define-frame <pente-frame> <simple-frame>
-  constant slot game :: (equal (false-or <pente-game>) (make <pente-game>)) ,
-    :init-keyword :game
+(define-frame pente-frame (simple-frame)
+  (game :initarg :game :initform (make-instance 'pente-game) :reader game)
+  (:pane (pente-frame-table-pane frame)
+    (make-instance 'grid-layout :children (pente-frame-squares frame)
+                   :cell-space-requirement (make-space-requirement :width *pente-square-size*
+                                                                  :height *pente-square-size*)
+                   :rows *rows* :columns *columns* :spacing 0))
+  (:pane (buttons frame)
+    (make-instance 'push-button :label "New game" :activate-callback #'new-game))
+  (:pane (status frame)
+    (make-instance 'label :label "Red to move"))
+  (:pane (main-layout frame)
+    (make-instance 'column-layout :spacing 10 :x-alignment :center
+                   :children (list (buttons frame) (pente-frame-table-pane frame) (status frame))))
+  (:pane (exit-button frame)
+    (make-instance 'push-menu-button :label "E&xit"
+                   :activate-callback (lambda (button)
+                                        (declare (ignore button))
+                                        (exit-frame frame))))
+  (:pane (game-menu frame)
+    (make-instance 'menu :label "&Game"
+                   :children (vector (make-instance 'menu-button :label "&New Game"
+                                                    :activate-callback #'new-game)
+                                     (make-instance 'push-menu-box
+                                                    :children (vector (exit-button frame))))))
+  (:menu-bar (frame)
+    (make-instance 'menu-bar :children (vector (game-menu frame))))
+  (:layout (frame) (main-layout frame))
+  (:default-initargs :title "Pente"))
 
-  pane (pente-frame-table-pane frame)
-      (make <grid-layout>
-           :children (pente-frame-squares frame)
-           :cell-space-requirement (make <space-requirement>
-                                        :width *pente-square-size*
-                                        :height *pente-square-size*)
-           :rows *rows*
-           :columns *columns*
-           :spacing 0)
+(defun format-to-status-bar (frame control &rest arguments)
+  (setf (gadget-label (status frame)) (apply #'format nil control arguments)))
 
-  pane (buttons frame)
-      (make <push-button>
-           :label "New game"
-           :activate-callback new-game)
+(defun clear-status-bar (frame)
+  (format-to-status-bar frame "Red to move"))
 
-  pane (status frame)
-    (make <status-bar>)
-
-  pane (main-layout frame)
-    (vertically :spacing 10
-      (horizontally :spacing 2 :x-alignment :|center|
-        (buttons frame))
-      (pente-frame-table-pane frame))
-
-  pane (exit-button frame)
-    (make <push-menu-button>
-         :label "E&xit"
-         :activate-callback (lambda (button)
-                              (exit-frame (sheet-frame button))))
-  pane (game-menu frame)
-    (make <menu>
-         :label "&Game"
-         :children (vector (make <menu-button>
-                               :label "New Game"
-                               :activate-callback new-game)
-                          (make <push-menu-box>
-                               :children (vector (exit-button frame)))))
-  (menu-bar frame)
-    (make <menu-bar>
-         :children (vector (game-menu frame)))
-
-  (layout frame)
-    (main-layout frame)
-
-  (status-bar frame)
-    (status frame))
-
-(defmethod format-to-status-bar
-    ((frame <pente-frame>) (format-string <string>) &rest message-args)
- (declare (dylan-results))
-  (let ((status-bar (frame-status-bar frame))))
-  (let ((message (apply format-to-string format-string message-args))))
-  (setf (gadget-label status-bar) message))
-
-(defmethod clear-status-bar ((frame <pente-frame>)) (declare (dylan-modifiers inline))
- (declare (dylan-results))
-  (format-to-status-bar frame ""))
-
-(defmethod pente-frame-squares ((frame <pente-frame>))
- (declare (dylan-results (squares <simple-object-vector>)))
+(defun pente-frame-squares (frame)
   (or (pente-board (game frame))
-  (progn
-      (setf (pente-board (game frame)) (make-pente-board)))))
+      (setf (pente-board (game frame)) (make-pente-board))))
 
-(defmethod make-pente-board () (declare (dylan-results (squares <simple-object-vector>)))
-  (let ((squares (make <simple-object-vector>
-                     :size (* *rows* *columns*)))))
-  (let ((half-row (truncate/ *rows* 2))))
-  (let ((half-column (truncate/ *columns* 2))))
-  (let ((index 0)) (declare (dylan-type index <integer>)))
-  (loop for i from 0 below *rows* do
-    (loop for j from 0 below *columns* do
-      (setf (aref squares index) (make <pente-square-pane>
-                             :coordinates (vector i j)
-                             :color (cond ((and (eq i half-row) (eq j half-column))
-                                      $red)
-                                    (t
-                                      $white))))
-      (setf index (+ index 1))))
-  (debug-message "board created")
-  squares)
+(defun make-pente-board ()
+  (let ((squares (make-array (* *rows* *columns*)))
+        (half-row (floor *rows* 2))
+        (half-column (floor *columns* 2)))
+    (dotimes (row *rows* squares)
+      (dotimes (column *columns*)
+        (setf (aref squares (+ (* row *columns*) column))
+              (make-instance 'pente-square-pane :coordinates (vector row column)
+                             :color (if (and (= row half-row) (= column half-column))
+                                        +red+ +white+)))))))
 
 ; Adds a players pente piece to the board, then checks for captures or wins
 
-(defmethod add-pente-piece-to-board
-    ((square <pente-square-pane>) (frame <pente-frame>))
- (declare (dylan-results))
-  (pente-square-setter (turn (game frame)) square)
-  (cond ((or (check-five-in-a-row? square frame)
-      (check-capture? square frame))
-    (setf (game-over? (game frame)) t)
-    (format-to-status-bar frame "Game over!"))
-  (t
-    (setf (turn (game frame)) (+ (modulo (turn (game frame)) 2) 1)))))
+(defun add-pente-piece-to-board (square frame)
+  (let ((game (game frame)))
+    (pente-square-setter (turn game) square)
+    (cond ((or (check-five-in-a-row-p square frame) (check-capture-p square frame))
+           (setf (game-over-p game) t)
+           (format-to-status-bar frame "~A wins!" (if (= (turn game) 1) "Red" "Blue")))
+          ((every #'square-occupied (pente-board game))
+           (setf (game-over-p game) t)
+           (format-to-status-bar frame "Draw"))
+          (t (setf (turn game) (- 3 (turn game)))
+             (format-to-status-bar frame "~A to move. Captures ~D–~D"
+                                   (if (= (turn game) 1) "Red" "Blue")
+                                   (aref (captures game) 0) (aref (captures game) 1))))))
 
-(defmethod add-collections ((vector1 <vector>) (vector2 <vector>))
- (declare (dylan-results (result <vector>)))
-  (map + vector1 vector2))
+(defun add-collections (vector1 vector2)
+  (map 'vector #'+ vector1 vector2))
 
-(defmethod check-capture?
-    ((pente-square <pente-square-pane>) (pente-frame <pente-frame>))
- (declare (dylan-results (win? <boolean>)))
-  (let ((turn (- (turn (game pente-frame)) 1))))
-  (loop for dir in $directions do
-    (cond ((eq (aref $capture-masks turn) (board-mask dir 4 pente-square pente-frame))
-      (let ((next-square (find-next-square pente-frame pente-square dir))))
-      (pente-square-setter nil next-square)
-      (setf next-square (find-next-square pente-frame next-square dir))
-      (pente-square-setter nil next-square)
-      (setf (aref (captures (game pente-frame)) turn) (+ (aref (captures (game pente-frame)) turn) 1)))))
-  (cond ((eq (aref (captures (game pente-frame)) turn) 5)
-    t) ; win the game
-  (t
-    nil)))
+(defun check-capture-p (square frame)
+  (let* ((game (game frame))
+         (index (1- (turn game))))
+    (loop for direction across *directions*
+          when (= (aref *capture-masks* index) (board-mask direction 4 square frame))
+            do (let* ((one (find-next-square frame square direction))
+                      (two (find-next-square frame one direction)))
+                 (pente-square-setter nil one)
+                 (pente-square-setter nil two)
+                 (incf (aref (captures game) index))))
+    (>= (aref (captures game) index) 5))) ; win the game
 
-(defmethod check-five-in-a-row?
-    ((pente-square <pente-square-pane>) (pente-frame <pente-frame>))
- (declare (dylan-results (win? <boolean>)))
-  (let ((turn (- (turn (game pente-frame)) 1))))
-  (block return
-    (loop for direction in $directions do
-      (let ((current-square pente-square)))
-      (let ((opposite-direction (opposite-direction direction))))
-      (loop for unused from 1 to 3 do        ; repeat 3 times
-        (cond (current-square
-          (cond ((eq (aref $five-in-a-row-masks turn)
-                (board-mask direction 5 current-square pente-frame))
-            (funcall ;debug-message("five in a row found");
-            return t)))
-          (setf current-square
-            (find-next-square pente-frame current-square opposite-direction))))))
-    nil))
+(defun check-five-in-a-row-p (square frame)
+  (let ((mask (aref *five-in-a-row-masks* (1- (turn (game frame))))))
+    (some (lambda (direction)
+            (let ((opposite (opposite-direction direction)))
+              (loop for current = square then (find-next-square frame current opposite)
+                    repeat 5 while current
+                    thereis (= mask (board-mask direction 5 current frame)))))
+          *directions*)))
 
-(defmethod opposite-direction ((direction <vector>))
- (declare (dylan-results (opposite-direction <vector>)))
-  (vector (* -1 (first direction)) (* -1 (second direction))))
+(defun opposite-direction (direction)
+  (map 'vector #'- direction))
 
-(defmethod in-bounds? ((vector <vector>))
- (declare (dylan-results (in-bounds? <boolean>)))
-  (cond ((and (and (and (>= (first vector) 0) (< (first vector) *rows*))
-      (>= (second vector) 0)) (< (second vector) *columns*))
-    t)
-  (t
-    nil)))
+(defun in-bounds-p (coordinates)
+  (and (<= 0 (aref coordinates 0) (1- *rows*))
+       (<= 0 (aref coordinates 1) (1- *columns*))))
 
-(defmethod find-next-square
-    ((frame <pente-frame>) (square <pente-square-pane>)
-     (next-coordinates <vector>))
- (declare (dylan-results (square (false-or <pente-square-pane>))))
-  (let ((pos (add-collections next-coordinates (square-coordinates square)))))
-  (cond ((in-bounds? pos)
-    (let ((row (aref pos 0))))
-    (let ((col (aref pos 1))))
-    (let ((index (+ (* row *columns*) col))))
-    (aref (pente-board (game frame)) index))))
+(defun find-next-square (frame square direction)
+  (let ((position (add-collections direction (square-coordinates square))))
+    (when (in-bounds-p position)
+      (aref (pente-board (game frame))
+            (+ (* (aref position 0) *columns*) (aref position 1))))))
 
 ; Return an integer that encodes the set of pieces within DISTANCE
 ; of SQUARE, in direction DIRECTION.
-(defmethod board-mask
-    ((direction <vector>) (distance <integer>)
-     (square <pente-square-pane>) (pente-frame <pente-frame>))
- (declare (dylan-results (mask <integer>)))
-  (let ((pos (add-collections direction (square-coordinates square)))))
-  (cond ((in-bounds? pos)
-    (cond ((eq distance 1)
-      (square-value square))
-    (t
-      (let ((row (aref pos 0))))
-      (let ((col (aref pos 1))))
-      (let ((index (+ (* row *columns*) col))))
-      (+ (square-value square)
-        (* 10 (board-mask direction (- distance 1)
-                        (aref (pente-board (game pente-frame)) index)
-                        pente-frame))))))
-  (t
-    3)     ; never equals a winning mask value.
-  ))
+(defun board-mask (direction distance square frame)
+  (cond ((null square) 3) ; never equals a winning mask value.
+        ((= distance 1) (square-value square))
+        (t (+ (square-value square)
+              (* 10 (board-mask direction (1- distance)
+                                (find-next-square frame square direction) frame))))))
 
-(defmethod new-game (button)
-  (let ((frame (sheet-frame button))))
-  (setf (game-over? (game frame)) nil)
-  (setf (turn (game frame)) 1)
-  (setf (aref (captures (game frame)) 0) 0)
-  (setf (aref (captures (game frame)) 1) 0)
-  (loop for i from 0 below *rows* * *columns* do
-    (pente-square-setter nil (aref (pente-board (game frame)) i)))
-  (clear-status-bar frame))
+(defun new-game (button)
+  (let* ((frame (sheet-frame button))
+         (game (game frame)))
+    (setf (game-over-p game) nil
+          (turn game) 1)
+    (fill (captures game) 0)
+    (map nil (lambda (square) (pente-square-setter nil square)) (pente-board game))
+    (clear-status-bar frame)))
 
-(defmethod play-pente ()
-  (start-frame (make <pente-frame> :title "Pente")))
-
+(defun play-pente (&key port)
+  (let ((frame (make-instance 'pente-frame)))
+    (if port (start-frame frame :port port) (start-frame frame))
+    frame))

@@ -5,9 +5,7 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-library pente
-  use common-dylan
-  use system
-  use duim
-  export pente)
 
+(defpackage #:cluim.pente
+  (:use #:cl #:cluim)
+  (:export #:pente-frame #:play-pente))

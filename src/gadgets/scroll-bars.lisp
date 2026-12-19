@@ -6,170 +6,143 @@
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
 ;/ Scroll bars
+(in-package #:cluim)
 
-(define-protocol <<scrolling-protocol>>
-  function (scroll-down-line gadget :: <abstract-gadget>) (=>)
-  function (scroll-up-line gadget :: <abstract-gadget>) (=>)
-  function (scroll-down-page gadget :: <abstract-gadget>) (=>)
-  function (scroll-up-page gadget :: <abstract-gadget>) (=>)
-  function (scroll-to-position gadget :: <abstract-gadget> position) (=>)
-  function (note-scroll-bar-changed scroll-bar :: <scroll-bar>) (=>))
+(export '(scroll-bar gadget-slug-size update-scroll-bar attach-scroll-bar detach-scroll-bar
+          scroll-attached-sheets note-scroll-bar-changed scroll-up-line scroll-down-line
+          scroll-up-page scroll-down-page scroll-to-position scroll-by-pixels
+          gadget-line-scroll-amount gadget-page-scroll-amount))
 
-; Scroll bar definition
-(defclass <scroll-bar>
-  (<oriented-gadget-mixin>
-   <slug-gadget-mixin>
-   <changing-value-gadget-mixin>
-   <basic-value-gadget>) ((dylan-slot
-  sealed slot %scrolling-sheets :: <list> = #()) (dylan-slot
-  keyword :value-changing-callback = scroll-attached-sheets) (dylan-slot
-  keyword :value-changed-callback = scroll-attached-sheets)) (declare (dylan-modifiers open abstract)))
+;;; Scroll bars implement the inclusive range convention used by scrollers.
 
-(defmethod attach-scroll-bar
-    ((sheet <scrolling-sheet-mixin>) (scroll-bar <scroll-bar>)) (declare (dylan-results))
-  (setf (%scrolling-sheets scroll-bar) (add-new! (%scrolling-sheets scroll-bar) sheet)))
+(defclass scroll-bar (slug-gadget-mixin range-gadget)
+  ((scrolling-sheets :initform nil :reader scrolling-sheets))
+  (:default-initargs :orientation :vertical :value-range '(0 100) :increment 1))
 
-(defmethod detach-scroll-bar
-    ((sheet <scrolling-sheet-mixin>) (scroll-bar <scroll-bar>)) (declare (dylan-results))
-  (setf (%scrolling-sheets scroll-bar) (remove! (%scrolling-sheets scroll-bar) sheet)))
+(defmethod initialize-instance :around ((bar scroll-bar) &rest options &key (orientation :vertical))
+  (let ((options (copy-list options)))
+    ;; Shared sheet defaults would otherwise hide which dimensions were omitted.
+    (apply #'call-next-method bar
+           (append options (if (eq orientation :horizontal)
+                               (list :width 120 :height 18)
+                               (list :width 18 :height 120))))))
+
+(defmethod range-max-start ((bar scroll-bar))
+  (clamp-gadget-range (+ (- (range-max bar) (gadget-slug-size bar)) (gadget-value-increment bar))
+         (range-min bar) (range-max bar)))
+
+(defmethod initialize-instance :after ((bar scroll-bar) &key)
+  (check-type (gadget-slug-size bar) (real 0)))
+
+(defmethod execute-value-changing-callback :before ((bar scroll-bar) client id)
+  (declare (ignore client id))
+  (scroll-attached-sheets bar))
+(defmethod execute-value-changed-callback :before ((bar scroll-bar) client id)
+  (declare (ignore client id))
+  (scroll-attached-sheets bar))
+
+(defmethod (setf gadget-slug-size) (size (bar scroll-bar))
+  (check-type size (real 0))
+  (setf (slot-value bar 'slug-size) size
+        (slot-value bar 'value) (normalize-range-value bar (gadget-value bar)))
+  (repaint bar)
+  size)
+
+;; Synchronize inclusive content and window endpoints without callbacks.
+(defmethod update-scroll-bar ((bar scroll-bar) contents-start contents-end visible-start visible-end)
+  (setf (slot-value bar 'range) (checked-value-range (list contents-start contents-end))
+        (slot-value bar 'slug-size) (max 0 (+ (- visible-end visible-start) (gadget-value-increment bar)))
+        (slot-value bar 'value) (normalize-range-value bar visible-start))
+  (note-scroll-bar-changed bar)
+  bar)
+
+(defmethod range-thumb-size ((bar scroll-bar) length)
+  (let ((total (+ (- (range-max bar) (range-min bar)) (gadget-value-increment bar))))
+    (min length (max 10 (round (* length (gadget-slug-size bar)) total)))))
+
+(defmethod range-page-amount ((bar scroll-bar))
+  (max (gadget-value-increment bar) (gadget-slug-size bar)))
+
+(defgeneric attach-scroll-bar (sheet scroll-bar))
+(defgeneric detach-scroll-bar (sheet scroll-bar))
+(defgeneric note-scroll-bar-changed (scroll-bar))
+
+(defmethod attach-scroll-bar ((sheet scrolling-sheet-mixin) (bar scroll-bar))
+  (with-slots (scrolling-sheets) bar
+    (unless (member sheet scrolling-sheets) (push sheet scrolling-sheets)))
+  sheet)
+
+(defmethod detach-scroll-bar ((sheet scrolling-sheet-mixin) (bar scroll-bar))
+  (with-slots (scrolling-sheets) bar
+    (setf scrolling-sheets (remove sheet scrolling-sheets)))
+  sheet)
+
+(defmethod (setf sheet-horizontal-scroll-bar) (bar (sheet scrolling-sheet-mixin))
+  (let ((old (slot-value sheet 'horizontal-bar)))
+    (unless (eq old bar)
+      (when (typep old 'scroll-bar) (detach-scroll-bar sheet old))
+      (setf (slot-value sheet 'horizontal-bar) bar)
+      (when (typep bar 'scroll-bar) (attach-scroll-bar sheet bar))))
+  bar)
+
+(defmethod (setf sheet-vertical-scroll-bar) (bar (sheet scrolling-sheet-mixin))
+  (let ((old (slot-value sheet 'vertical-bar)))
+    (unless (eq old bar)
+      (when (typep old 'scroll-bar) (detach-scroll-bar sheet old))
+      (setf (slot-value sheet 'vertical-bar) bar)
+      (when (typep bar 'scroll-bar) (attach-scroll-bar sheet bar))))
+  bar)
+
+(defmethod note-scroll-bar-changed ((bar scroll-bar))
+  (repaint bar))
+
+(defun scroll-attached-sheets (bar)
+  (let ((start (gadget-value bar))
+        (end (+ (gadget-value bar) (gadget-slug-size bar))))
+    (dolist (sheet (scrolling-sheets bar))
+      (multiple-value-bind (left top right bottom) (sheet-visible-range sheet)
+        (if (eq (gadget-orientation bar) :vertical)
+            (set-sheet-visible-range sheet left start right end)
+            (set-sheet-visible-range sheet start top end bottom))))))
+
+(defmethod line-scroll-amount ((bar scroll-bar) orientation)
+  (if (scrolling-sheets bar)
+      (loop for sheet in (scrolling-sheets bar)
+            minimize (or (line-scroll-amount sheet orientation) 1))
+      (max 1 (floor (* (gadget-value-increment bar) 3)))))
+
+(defmethod page-scroll-amount ((bar scroll-bar) orientation)
+  (if (scrolling-sheets bar)
+      (loop for sheet in (scrolling-sheets bar)
+            minimize (or (page-scroll-amount sheet orientation) 1))
+      (max 1 (floor (gadget-slug-size bar)))))
+
+(defmethod gadget-line-scroll-amount ((bar scroll-bar))
+  (line-scroll-amount bar (gadget-orientation bar)))
+(defmethod gadget-page-scroll-amount ((bar scroll-bar))
+  (page-scroll-amount bar (gadget-orientation bar)))
+
+(defun scroll-by-pixels (bar pixels)
+  (change-range-value bar (+ (gadget-value bar) pixels)))
+
+(defun scroll-up-line (bar)
+  (scroll-by-pixels bar (- (gadget-line-scroll-amount bar))))
+(defun scroll-down-line (bar)
+  (scroll-by-pixels bar (gadget-line-scroll-amount bar)))
+(defun scroll-up-page (bar)
+  (scroll-by-pixels bar (- (gadget-page-scroll-amount bar))))
+(defun scroll-down-page (bar)
+  (scroll-by-pixels bar (gadget-page-scroll-amount bar)))
+
+(defgeneric scroll-to-position (bar position))
+(defmethod scroll-to-position ((bar scroll-bar) (position real))
+  (change-range-value bar position))
+(defmethod scroll-to-position ((bar scroll-bar) (position (eql :top)))
+  (change-range-value bar (range-min bar)))
+(defmethod scroll-to-position ((bar scroll-bar) (position (eql :bottom)))
+  (change-range-value bar (range-max-start bar)))
 
 
-;/ The rest of <scrolling-sheet-mixin>...
-
-(defmethod sheet-horizontal-scroll-bar-setter
-    ((scroll-bar (false-or <scroll-bar>)) (sheet <scrolling-sheet-mixin>))
- (declare (dylan-results (scroll-bar (false-or <scroll-bar>))))
-  (let ((old-scroll-bar (sheet-horizontal-scroll-bar sheet))))
-  (unless (eq scroll-bar old-scroll-bar)
-    (and old-scroll-bar (detach-scroll-bar sheet old-scroll-bar))
-    (setf (%horizontal-scroll-bar sheet) scroll-bar)
-    (and scroll-bar (attach-scroll-bar sheet scroll-bar)))
-  scroll-bar)
-
-(defmethod sheet-vertical-scroll-bar-setter
-    ((scroll-bar (false-or <scroll-bar>)) (sheet <scrolling-sheet-mixin>))
- (declare (dylan-results (scroll-bar (false-or <scroll-bar>))))
-  (let ((old-scroll-bar (sheet-vertical-scroll-bar sheet))))
-  (unless (eq scroll-bar old-scroll-bar)
-    (and old-scroll-bar (detach-scroll-bar sheet old-scroll-bar))
-    (setf (%vertical-scroll-bar sheet) scroll-bar)
-    (and scroll-bar (attach-scroll-bar sheet scroll-bar)))
-  scroll-bar)
-
-
-;/ Scroll bar updating
-
-(defmethod update-scroll-bar
-    ((scroll-bar <scroll-bar>)
-     (contents-start <integer>) (contents-end <integer>)
-     (visible-start <integer>) (visible-end <integer>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (multiple-value-bind (scroll-range scroll-start scroll-end increment) (range-values (gadget-value-range scroll-bar)))
-  (ignore scroll-range)
-  (let ((new-value visible-start)))
-  (let ((new-size (+ (- visible-end visible-start) increment))))
-  (let ((new-range (cond ((and (equal scroll-start contents-start)
-          (equal scroll-end contents-end))
-        (gadget-value-range scroll-bar))
-      (t
-        (range :from contents-start :to contents-end))))))
-  ; We do this "the internal way" to avoid flashing the scroll bar
-  ; in the back end, which would happen if we individually updated
-  ; the range, then the value, then the slug size
-  (when (or (or (not (equal (gadget-value scroll-bar) new-value))
-        (not (equal (gadget-slug-size scroll-bar) new-size)))
-        (not (equal (gadget-value-range scroll-bar) new-range)))
-    (setf (%value scroll-bar) new-value)
-    (setf (%slug-size scroll-bar) new-size)
-    (setf (%value-range scroll-bar) new-range)
-    (note-scroll-bar-changed scroll-bar)))
-
-(defmethod note-scroll-bar-changed
-    ((gadget <scroll-bar>)) (declare (dylan-results))
-  nil)
-
-(defmethod scroll-attached-sheets
-    ((scroll-bar <scroll-bar>)) (declare (dylan-results))
-  (loop for sheet in scroll-bar . %scrolling-sheets do
-    (let ((_size (gadget-slug-size scroll-bar))))
-    (let ((_start (gadget-value scroll-bar))))
-    (let ((_end (+ _start _size))))
-    (multiple-value-bind (vleft vtop vright vbottom) (sheet-visible-range sheet))
-    (dylan-select gadget-orientation (scroll-bar)
-      :|vertical| =>
-        (set-sheet-visible-range sheet vleft _start vright _end)
-      :|horizontal| =>
-        (set-sheet-visible-range sheet _start vtop _end vbottom))))
-
-(defmethod line-scroll-amount
-    ((scroll-bar <scroll-bar>) (orientation <gadget-orientation>))
- (declare (dylan-results (amount <integer>)))
-  (let ((sheets (%scrolling-sheets scroll-bar))))
-  (dylan-case
-    (not (empty? sheets)) =>
-      (let ((amount $maximum-integer)) (declare (dylan-type amount <integer>)))
-      (loop for sheet in sheets do
-        (let ((sheet-amount (line-scroll-amount sheet orientation))))
-        (setf amount (min amount sheet-amount)))
-      amount
-    otherwise =>
-      ; Scroll bar is not attached through a scroller,
-      ; so see if we can find a plausible client sheet
-      (let ((client (gadget-client scroll-bar))))
-      (cond ((and (sheet? client) (not (instance? client <scroller>)))
-        (line-scroll-amount client orientation))
-      (t
-        (max (floor (* (gadget-value-increment scroll-bar) 3)) 10)))))
-
-(defmethod page-scroll-amount
-    ((scroll-bar <scroll-bar>) (orientation <gadget-orientation>))
- (declare (dylan-results (amount <integer>)))
-  (let ((sheets (%scrolling-sheets scroll-bar))))
-  (dylan-case
-    (not (empty? sheets)) =>
-      (let ((amount $maximum-integer)) (declare (dylan-type amount <integer>)))
-      (loop for sheet in sheets do
-        (let ((sheet-amount (page-scroll-amount sheet orientation))))
-        (setf amount (min amount sheet-amount)))
-      amount
-    otherwise =>
-      (let ((client (gadget-client scroll-bar))))
-      (cond ((and (sheet? client) (not (instance? client <scroller>)))
-        (page-scroll-amount client orientation))
-      (t
-        (floor (gadget-slug-size scroll-bar))))))
-
-(defmethod scroll-by-pixels
-    ((scroll-bar <scroll-bar>) (pixels <integer>)) (declare (dylan-results))
-  (let ((old-value (gadget-value scroll-bar))))
-  (let ((increment (gadget-value-increment scroll-bar))))
-  (let ((new-pixel-position (+ (floor/ old-value (cond ((equal increment 0) 1) (t increment))) pixels))))
-  (let ((new-value (dylan-select increment by instance?
-        <integer> => (floor (* new-pixel-position increment))
-        <real> => (* new-pixel-position increment)))))
-  (setf (gadget-value scroll-bar :do-callback? t) new-value))
-
-(defmethod scroll-up-line ((scroll-bar <scroll-bar>)) (declare (dylan-results))
-  (scroll-by-pixels scroll-bar (- (gadget-line-scroll-amount scroll-bar))))
-
-(defmethod scroll-down-line ((scroll-bar <scroll-bar>)) (declare (dylan-results))
-  (scroll-by-pixels scroll-bar (gadget-line-scroll-amount scroll-bar)))
-
-(defmethod scroll-up-page ((scroll-bar <scroll-bar>)) (declare (dylan-results))
-  (scroll-by-pixels scroll-bar (- (gadget-page-scroll-amount scroll-bar))))
-
-(defmethod scroll-down-page ((scroll-bar <scroll-bar>)) (declare (dylan-results))
-  (scroll-by-pixels scroll-bar (gadget-page-scroll-amount scroll-bar)))
-
-(defmethod scroll-to-position
-    ((scroll-bar <scroll-bar>) (value <real>)) (declare (dylan-results))
-  (setf (gadget-value scroll-bar :do-callback? t) value))
-
-(defmethod scroll-to-position
-    ((scroll-bar <scroll-bar>) (value (eql :|top|))) (declare (dylan-results))
-  (setf (gadget-value scroll-bar :do-callback? t) (gadget-start-value scroll-bar)))
-
-(defmethod scroll-to-position
-    ((scroll-bar <scroll-bar>) (value (eql :|bottom|))) (declare (dylan-results))
-  (let ((size (gadget-slug-size scroll-bar))))
-  (setf (gadget-value scroll-bar :do-callback? t)
-    (- (gadget-end-value scroll-bar) size)))
+(defmethod range-track-click ((bar scroll-bar) axis start size travel)
+  (declare (ignore size travel))
+  (change-range-value bar (+ (gadget-value bar) (* (if (< axis start) -1 1) (range-page-amount bar)))))

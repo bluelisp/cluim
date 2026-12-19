@@ -5,19 +5,28 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+(in-package #:cluim)
+
 ;/ Drawing context protocol classes
 
-(define-protocol-class ink <object>)
+(defclass ink () ())
+(defun ink-p (object) (typep object 'ink))
 
-(define-protocol-class color <ink>)
+(defclass color (ink) ())
+(defun color-p (object) (typep object 'color))
 
 ; Subclasses might be <gif-image>, <xbm-image>, and so forth
-(define-protocol-class image <ink>)
+(defclass image (ink) ())
+(defun image-p (object) (typep object 'image))
 
-(define-protocol-class palette <object>)
+(defclass palette () ())
+(defun palette-p (object) (typep object 'palette))
 
-(define-protocol-class pen <object>)
+(defclass pen () ())
+(defun pen-p (object) (typep object 'pen))
 
-(define-protocol-class brush <object>)
+(defclass brush () ())
+(defun brush-p (object) (typep object 'brush))
 
-(define-protocol-class text-style <object>)
+(defclass text-style () ())
+(defun text-style-p (object) (typep object 'text-style))

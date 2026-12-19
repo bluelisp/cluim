@@ -1,0 +1,8 @@
+(load (merge-pathnames "../../barium/bootstrap.lisp" *load-truename*))
+(asdf:load-system "cluim/examples")
+(let ((arguments (uiop:command-line-arguments))
+      (smoke (equal (uiop:getenv "CLUIM_SMOKE") "1")))
+  (if (or (member "--simple-window" arguments :test #'string=)
+          (equal (uiop:getenv "CLUIM_SIMPLE_WINDOW") "1"))
+      (cluim.examples:run-simple-window :smoke smoke)
+      (cluim.examples:main arguments :smoke smoke)))

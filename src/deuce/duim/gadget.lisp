@@ -5,251 +5,132 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim.editor)
+
 ;/ Deuce panes as DUIM text gadgets
 
-(defmethod gadget-read-only?
-    ((window <deuce-pane>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (read-only? <boolean>)))
-  (buffer-read-only? (window-buffer window)))
+(defclass deuce-gadget (editor-pane text-gadget value-gadget-mixin)
+  ((notified-buffer :initform nil :accessor notified-editor-buffer)
+   (notified-tick :initform nil :accessor notified-editor-tick)
+   (committed-text :initform "" :accessor committed-editor-text)))
 
-(defmethod gadget-read-only?-setter
-    ((read-only? <boolean>) (window <deuce-pane>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (read-only? <boolean>)))
-  (setf (buffer-read-only? (window-buffer window)) read-only?))
+(defmethod initialize-instance :after ((gadget deuce-gadget)
+                                       &key (text nil text-p) (value nil value-p)
+                                            (read-only-p nil read-only-supplied-p))
+  (when read-only-supplied-p (setf (gadget-read-only-p gadget) read-only-p))
+  (cond (value-p (setf (gadget-value gadget) value))
+        (text-p (setf (gadget-text gadget) text))
+        (t (setf (notified-editor-buffer gadget) (editor-buffer gadget)
+                 (notified-editor-tick gadget) (buffer-modification-tick (editor-buffer gadget))
+                 (committed-editor-text gadget) (gadget-text gadget)))))
 
+(defmethod gadget-read-only-p ((window deuce-gadget))
+  (buffer-read-only-p (editor-buffer window)))
 
-;---*** How can we implement this?
-(defmethod gadget-enabled?
-    ((window <deuce-pane>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (enabled? <boolean>)))
-  t)
+(defmethod (setf gadget-read-only-p) (read-only-p (window deuce-gadget))
+  (setf (buffer-read-only-p (editor-buffer window)) read-only-p))
 
-;---*** How can we implement this?
-(defmethod gadget-enabled?-setter
-    ((enabled? <boolean>) (window <deuce-pane>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (enabled? <boolean>)))
-  enabled?)
+(defmethod gadget-value ((window deuce-gadget))
+  (let ((text (gadget-text window)))
+    (if (cluim::text-parser window)
+        (funcall (cluim::text-parser window) text)
+        (gadget-text-parser (gadget-value-type window) text))))
 
+(defmethod (setf gadget-value) (value (window deuce-gadget))
+  (gadget-value-setter value window))
 
-(defmethod gadget-value
-    ((window <deuce-pane>)) (declare (dylan-modifiers sealed)) (declare (dylan-results value))
-  (gadget-text-parser (gadget-value-type window) (gadget-text window)))
+(defmethod gadget-text ((window deuce-gadget))
+  (buffer-text (editor-buffer window)))
 
-; NB: this turns the buffer into single-section buffer with no source container
-(defmethod gadget-value-setter
-    (value (window <deuce-pane>) &key do-callback?) (declare (dylan-modifiers sealed))
- (declare (dylan-results value))
-  (let ((text (gadget-value-printer (gadget-value-type window) value))))
-  (unless (equal text (gadget-text window))
-    (setf (gadget-text window :do-callback? do-callback?) text)))
+(defmethod (setf gadget-text) ((text string) (window deuce-gadget))
+  (let* ((buffer (editor-buffer window)) (read-only (buffer-read-only-p buffer)))
+    (unwind-protect
+         (progn
+           (setf (buffer-read-only-p buffer) nil)
+           (replace-interval! buffer text))
+      (setf (buffer-read-only-p buffer) read-only))
+    (clear-editor-selection window)
+    (move-bp! (editor-point window) (buffer-line buffer 0) 0)
+    (setf (notified-editor-buffer window) buffer
+          (notified-editor-tick window) (buffer-modification-tick buffer)
+          (committed-editor-text window) (copy-seq text))
+    (refresh-editor window))
+  text)
 
-(defmethod note-gadget-value-changed
-    ((window <deuce-pane>)) (declare (dylan-results))
-  nil)
+(defmethod gadget-text-buffer ((window deuce-gadget)) (gadget-text window))
+(defmethod (setf gadget-text-buffer) (text (window deuce-gadget))
+  (setf (gadget-text window) text))
 
+(defmethod note-editor-state :after (frame (window deuce-gadget))
+  (declare (ignore frame))
+  (let* ((buffer (editor-buffer window)) (tick (buffer-modification-tick buffer)))
+    (unless (and (eq buffer (notified-editor-buffer window))
+                 (eql tick (notified-editor-tick window)))
+      (setf (notified-editor-buffer window) buffer
+            (notified-editor-tick window) tick)
+      (note-gadget-text-changed window)
+      (notify-gadget-value-changed window))))
 
-(defmethod gadget-text
-    ((window <deuce-pane>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (value <byte-string>)))
-  (with-editor-state-bound (equal buffer window)
-    (as <byte-string> buffer)))
+(defmethod text-selection ((window deuce-gadget))
+  (let ((selection (editor-selection window)))
+    (when selection
+      (make-instance 'text-range :start (bp->char-index (interval-start-bp selection))
+                               :end (bp->char-index (interval-end-bp selection))))))
 
-(defmethod gadget-text-setter
-    ((value <byte-string>) (window <deuce-pane>) &key do-callback?) (declare (dylan-modifiers sealed))
- (declare (dylan-results (value <byte-string>)))
-  (with-editor-state-bound (equal buffer window)
-    ; "Read" the new contents into the buffer
-    (let ((section (make <section>
-                       :container nil
-                       :start-line nil :end-line nil))))
-    (let ((stream (make <string-stream> :contents value))))
-    (read-buffer-contents-from-stream buffer section stream)
-    (close stream)
-    (funcall ; Now make sure it displays correctly
-    initialize-redisplay-for-buffer window buffer)
-    (queue-redisplay window $display-all)
-    (redisplay-window window)
-    (when do-callback?
-      (execute-value-changed-callback window (gadget-client window) (gadget-id window)))
-    (note-gadget-text-changed window)
-    (note-gadget-value-changed window)
-    value))
+(defmethod (setf text-selection) (range (window deuce-gadget))
+  (let ((buffer (editor-buffer window)))
+    (etypecase range
+      (null (clear-editor-selection window))
+      ((eql t) (set-editor-selection window (interval-start-bp buffer) (interval-end-bp buffer)))
+      (simple-text-range
+       (let* ((size (text-field-size window))
+              (start (max 0 (min size (text-range-start range))))
+              (end (max start (min size (text-range-end range)))))
+         (set-editor-selection window (char-index->bp buffer start) (char-index->bp buffer end)))))
+    (refresh-editor window))
+  range)
 
-(defmethod note-gadget-text-changed
-    ((window <deuce-pane>)) (declare (dylan-results))
-  nil)
+(defmethod selected-text ((window deuce-gadget))
+  (let ((selection (editor-selection window)))
+    (when selection (interval-text selection))))
 
+(defmethod (setf selected-text) ((text string) (window deuce-gadget))
+  (replace-editor-selection window text)
+  (refresh-editor window)
+  text)
 
-(defmethod text-selection
-    ((window <deuce-pane>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (range (type-union <text-range> (one-of nil)))))
-  (with-editor-state-bound window
-    (let ((bp1 (window-point window))))
-    (let ((bp2 (window-mark window))))
-    (when bp2
-      (let ((i1 (bp->char-index bp1))))
-      (let ((i2 (bp->char-index bp2))))
-      (when (> i1 i2) (swap! i1 i2))
-      (make <text-range> :start i1 :end i2))))
+(defmethod text-field-modified-p ((window deuce-gadget))
+  (let ((committed (committed-editor-text window)))
+    (or (null committed) (not (string= committed (gadget-text window))))))
 
-(defmethod text-selection-setter
-    ((range (type-union <text-range> (one-of t nil))) (window <deuce-pane>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (range (type-union <text-range> (one-of t nil)))))
-  (with-editor-state-bound (equal buffer window)
-    (dylan-select range
-      t =>
-        (let ((bp1 (interval-end-bp buffer))))
-        (let ((bp2 (interval-start-bp buffer))))
-        (move-point! bp1 :window window)
-        (move-mark! bp2 :window window)
-        (queue-redisplay window $display-point :centering -1)
-      nil =>
-        (clear-mark! :window window)
-        (queue-redisplay window $display-region)
-      otherwise =>
-        (let ((bp1 (char-index->bp buffer (text-range-end range)))))
-        (let ((bp2 (char-index->bp buffer (text-range-start range)))))
-        (move-point! bp1 :window window)
-        (move-mark! bp2 :window window)
-        (queue-redisplay window $display-point :centering 0))
-    (redisplay-window window)
-    range))
+(defmethod (setf text-field-modified-p) (modified-p (window deuce-gadget))
+  (setf (committed-editor-text window) (unless modified-p (gadget-text window)))
+  modified-p)
 
+(defmethod text-field-size ((window deuce-gadget))
+  (bp->char-index (interval-end-bp (editor-buffer window))))
 
-(defmethod selected-text
-    ((window <deuce-pane>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (string (false-or <byte-string>))))
-  (with-editor-state-bound window
-    (let ((bp1 (window-point window))))
-    (let ((bp2 (window-mark window))))
-    (when bp2
-      (let ((interval (make-interval bp1 bp2))))
-      (as <byte-string> interval))))
+(defmethod text-field-text ((window deuce-gadget) (range simple-text-range))
+  (let* ((size (text-field-size window))
+         (start (max 0 (min size (text-range-start range))))
+         (end (max start (min size (text-range-end range))))
+         (buffer (editor-buffer window)))
+    (interval-text (make-interval (char-index->bp buffer start) (char-index->bp buffer end)))))
 
-(defmethod selected-text-setter
-    ((string (false-or <byte-string>)) (window <deuce-pane>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (string (false-or <byte-string>))))
-  (with-editor-state-bound window
-    (let ((bp1 (window-point window))))
-    (let ((bp2 (window-mark window))))
-    (when bp2
-      (let ((interval (make-interval bp1 bp2))))
-      (let ((bp (delete! interval))))
-      (when string
-        (insert-moving! bp string))
-      (clear-mark! :window window)
-      (move-point! bp :window window)
-      (queue-redisplay window $display-text :centering 0)
-      (redisplay-window window))
-    string))
+(defmethod text-caret-position ((window deuce-gadget))
+  (bp->char-index (editor-point window)))
 
+(defmethod (setf text-caret-position) (index (window deuce-gadget))
+  (let ((point (char-index->bp (editor-buffer window)
+                               (max 0 (min (text-field-size window) (or index 0))))))
+    (clear-editor-selection window)
+    (move-bp! (editor-point window) (bp-line point) (bp-index point))
+    (refresh-editor window))
+  index)
 
-(defmethod text-field-modified?
-    ((window <deuce-pane>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (modified? <boolean>)))
-  (with-editor-state-bound (equal buffer window)
-    (buffer-modified? buffer)))
+(defmethod handle-event :around ((window deuce-gadget) (event key-press-event))
+  (when (gadget-enabled-p window) (call-next-method)))
 
-(defmethod text-field-modified?-setter
-    ((modified? <boolean>) (window <deuce-pane>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (modified? <boolean>)))
-  (with-editor-state-bound (equal buffer window)
-    (setf (buffer-modified? buffer) modified?)))
-
-
-(defmethod text-field-size
-    ((window <deuce-pane>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (size <integer>)))
-  (with-editor-state-bound (equal buffer window)
-    (count-characters buffer)))
-
-(defmethod text-field-text
-    ((window <deuce-pane>) (range <text-range>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (string (false-or <byte-string>))))
-  (with-editor-state-bound window)
-    ;---*** Do this
-  )
-end (local-method text-field-text (dylan:semicolon)
-
-
-(defmethod text-caret-position
-    ((window <deuce-pane>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (index (false-or <integer>))))
-  (with-editor-state-bound window
-    (let ((bp (window-point window))))
-    (bp->char-index bp)))
-
-(defmethod text-caret-position-setter
-    ((index (false-or <integer>)) (window <deuce-pane>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (index (false-or <integer>))))
-  (with-editor-state-bound (equal buffer window)
-    (let ((bp (char-index->bp buffer index))))
-    (when bp
-      (move-point! bp :window window)
-      (queue-redisplay window $display-point :centering 0)
-      (when (sheet-mapped? window)
-        (redisplay-window window)))
-    index))
-
-
-(defmethod character-position
-    ((window <deuce-pane>) (x <integer>) (y <integer>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (index <integer>)))
-  (with-editor-state-bound window
-    (let ((bp (position->bp window x y))))
-    (bp->char-index bp)))
-
-(defmethod position-character
-    ((window <deuce-pane>) (index <integer>)) (declare (dylan-modifiers sealed)) (declare (dylan-results x y))
-  (with-editor-state-bound (equal buffer window)
-    (let ((bp (char-index->bp buffer index))))
-    (bp->position window bp)))
-
-
-(defmethod current-line
-    ((window <deuce-pane>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (line (false-or <integer>))))
-  (with-editor-state-bound window
-    (let ((bp (window-point window))))
-    (and bp (bp->line-index bp))))
-
-(defmethod line-length
-    ((window <deuce-pane>) (line <integer>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (length (false-or <integer>))))
-  (with-editor-state-bound (equal buffer window)
-    (let ((bp (line-index->bp buffer line))))
-    (and bp (deuce/line-length (bp-line bp)))))
-
-(defmethod get-line
-    ((window <deuce-pane>) (line <integer>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (line (false-or <byte-string>))))
-  (with-editor-state-bound (equal buffer window)
-    (let ((bp (line-index->bp buffer line))))
-    (and bp (as <byte-string> (bp-line bp)))))
-
-
-(defmethod index-line
-    ((window <deuce-pane>) (index <integer>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (line (false-or <integer>))))
-  (with-editor-state-bound (equal buffer window)
-    (let ((bp (char-index->bp buffer index))))
-    (and bp (bp->line-index bp))))
-
-(defmethod line-index
-    ((window <deuce-pane>) (line <integer>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (index (false-or <integer>))))
-  (with-editor-state-bound (equal buffer window)
-    (let ((bp (line-index->bp buffer line))))
-    (and bp (bp->char-index bp))))
-
-
-(defmethod text-range-protected?
-    ((window <deuce-pane>) (range <text-range>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (protected? <boolean>)))
-  (with-editor-state-bound (equal buffer window)
-    (let ((interval (text-range->interval buffer range))))
-    (interval-read-only? interval)))
-
-(defmethod text-range-protected?-setter
-    ((protected? <boolean>) (window <deuce-pane>) (range <text-range>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (protected? <boolean>)))
-  (with-editor-state-bound (equal buffer window)
-    (let ((interval (text-range->interval buffer range))))
-    (setf (interval-read-only? interval) protected?)))
-
-(defmethod text-range->interval
-    ((buffer <basic-buffer>) (range <text-range>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (interval <basic-interval>)))
-  (let ((sbp (char-index->bp buffer (text-range-start range)))))
-  (let ((ebp (char-index->bp buffer (text-range-end range)))))
-  (make-interval sbp ebp))
-
-
-(defmethod find-text
-    ((window <deuce-pane>) (string <byte-string>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (index (false-or <integer>))))
-  (with-editor-state-bound window)
-    ;---*** Do this
-  )) find-text
+(defmethod handle-event :around ((window deuce-gadget) (event pointer-event))
+  (when (gadget-enabled-p window) (call-next-method)))

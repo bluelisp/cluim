@@ -7,14 +7,17 @@
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
 ;/ Extended region protocol classes
 
-(define-protocol-class polyline <path>)
+(in-package #:cluim)
 
-(define-protocol-class polygon <area>)
+(defclass polyline (path) ())
 
-(define-protocol-class line <path>)
+(defclass polygon (area) ())
 
-(define-protocol-class rectangle <area>)
+(defclass line (path) ())
 
-(define-protocol-class elliptical-arc <path>)
+;; RECTANGLE is already an AREA in geometry: box arithmetic needs it
+;; before extended geometry loads. RECTANGLES adds its standard subclass.
 
-(define-protocol-class ellipse <area>)
+(defclass elliptical-arc (path) ())
+
+(defclass ellipse (area) ())

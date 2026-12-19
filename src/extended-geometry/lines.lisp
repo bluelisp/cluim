@@ -7,205 +7,194 @@
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
 ;/ Lines
 
-(define-protocol <<line-protocol>> <<polygon-protocol>>
-  function (line-start-point
-    line :: <line>) (=> point :: <point>)
-  function (line-end-point
-    line :: <line>) (=> point :: <point>)
-  function (line-start-position
-    line :: <line>) (=> x :: <real> y :: <real>)
-  function (line-end-position
-    line :: <line>) (=> x :: <real> y :: <real>))
+(in-package #:cluim)
 
-(defclass <standard-line> (<line>) ((dylan-slot
-  sealed constant slot %start-x :: <real> ,
-    :required-init-keyword :start-x) (dylan-slot
-  sealed constant slot %start-y :: <real> ,
-    :required-init-keyword :start-y) (dylan-slot
-  sealed constant slot %end-x :: <real> ,
-    :required-init-keyword :end-x) (dylan-slot
-  sealed constant slot %end-y :: <real> ,
-    :required-init-keyword :end-y) (dylan-slot
-  sealed slot %points :: false-or (<vector>) = nil ,
-    :init-keyword :points)) (declare (dylan-modifiers sealed)))
+(export '(clip-line-to-box))
 
-(define-domain make sealed singleton (<standard-line>))
-(define-domain initialize sealed <standard-line>)
+(defgeneric line-start-point (line))
+(defgeneric line-end-point (line))
+(defgeneric line-start-position (line))
+(defgeneric line-end-position (line))
+
+(defclass standard-line (vertex-sequence line) ())
+
+(defun line-p (object) (typep object 'line))
 
 (defun make-line
-    (start-x start-y end-x end-y) (declare (dylan-modifiers inline)) (declare (dylan-results (line <standard-line>)))
-  (make <standard-line>
-       :start-x start-x :start-y start-y
-       :end-x end-x :end-y end-y))
+    (start-x start-y end-x end-y)
+  (check-type start-x real)
+  (check-type start-y real)
+  (check-type end-x real)
+  (check-type end-y real)
+  (make-instance 'standard-line :coordinates (vector start-x start-y end-x end-y)))
 
 (defun make-line*
-    (start-point end-point) (declare (dylan-modifiers inline)) (declare (dylan-results (line <standard-line>)))
-  (make <standard-line>
-       :start-x (point-x start-point) :start-y (point-y start-point)
-       :end-x (point-x end-point) :end-y (point-y end-point)
-       :points (vector start-point end-point)))
+    (start-point end-point)
+  (let ((points (vector start-point end-point)))
+    (make-instance 'standard-line :coordinates (vertex-coordinates points)
+                                  :points points)))
 
-(defmethod make
-    ((class (eql <line>)) &key start-point end-point) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (line <standard-line>)))
+(defmethod make-instance
+    ((class (eql (find-class 'line))) &rest args &key start-point end-point)
+  (declare (ignore args))
   (make-line* start-point end-point))
 
-(defmethod line-start-position
-    ((line <standard-line>)) (declare (dylan-results (x <real>) (y <real>)))
-  (values (%start-x line) (%start-y line)))
+(defmethod line-start-position ((r standard-line))
+  (values (aref (%coords r) 0) (aref (%coords r) 1)))
 
-(defmethod line-end-position
-    ((line <standard-line>)) (declare (dylan-results (x <real>) (y <real>)))
-  (values (%end-x line) (%end-y line)))
+(defmethod line-end-position ((r standard-line))
+  (values (aref (%coords r) 2) (aref (%coords r) 3)))
 
-(defmethod polygon-points ((line <standard-line>)) (declare (dylan-results (points <vector>)))
-  (or (%points line)
-  (setf (%points line) (vector (make-point (%start-x line) (%start-y line))
-                            (make-point (%end-x line) (%end-y line))))))
+;; For independent implementations, the two positions suffice.
+(defmethod polygon-points ((r line))
+  (vector (multiple-value-call #'make-point (line-start-position r))
+          (multiple-value-call #'make-point (line-end-position r))))
 
-(defmethod line-start-point
-    ((line <standard-line>)) (declare (dylan-results (point <standard-point>)))
-  (aref (polygon-points line) 0))
+(defmethod line-start-point ((r line)) (aref (polygon-points r) 0))
 
-(defmethod line-end-point
-    ((line <standard-line>)) (declare (dylan-results (point <standard-point>)))
-  (aref (polygon-points line) 1))
+(defmethod line-end-point ((r line)) (aref (polygon-points r) 1))
 
-(defmethod polyline-closed? ((line <standard-line>)) (declare (dylan-results (true? <boolean>)))
-  nil)
+(defmethod polyline-closed-p ((r line)) nil)
 
-(defmethod do-polygon-coordinates
-    ((function <function>) (line <standard-line>)) (declare (dylan-results))
-  (function (%start-x line) (%start-y line))
-  (function (%end-x line) (%end-y line)))
+;; The shared vertex-sequence methods visit both endpoints and one segment.
+(defmethod transform-region ((tr transform) (r line))
+  (multiple-value-call #'make-line
+    (multiple-value-call #'transform-position tr (line-start-position r))
+    (multiple-value-call #'transform-position tr (line-end-position r))))
 
-(defmethod do-polygon-segments
-    ((function <function>) (line <standard-line>)) (declare (dylan-results))
-  (function (%start-x line) (%start-y line) (%end-x line) (%end-y line)))
+(defmethod box-edges ((line line))
+  (multiple-value-bind (sx sy) (line-start-position line)
+    (multiple-value-bind (ex ey) (line-end-position line)
+      (fix-box (min sx ex) (min sy ey) (max sx ex) (max sy ey)))))
 
-(defmethod transform-region
-    ((transform <transform>) (line <standard-line>)) (declare (dylan-results (line <standard-line>)))
-  (multiple-value-bind (sx sy) (transform-position transform (%start-x line) (%start-y line)))
-  (multiple-value-bind (ex ey) (transform-position transform (%end-x line) (%end-y line)))
-  (make-line sx sy ex ey))
+(defmethod region-equal ((a line) (b line))
+  (multiple-value-bind (x y) (line-start-position a)
+    (multiple-value-bind (xx yy) (line-end-position a)
+      (multiple-value-bind (u v) (line-start-position b)
+        (multiple-value-bind (uu vv) (line-end-position b)
+          (or (and (= x u) (= y v) (= xx uu) (= yy vv))
+              (and (= x uu) (= y vv) (= xx u) (= yy v))))))))
 
-(defmethod box-edges
-    ((line <standard-line>))
- (declare (dylan-results (left <integer>) (top <integer>) (right <integer>) (bottom <integer>)))
-  (fix-box (min (%start-x line) (%end-x line)) (min (%start-y line) (%end-y line))
-          (max (%start-x line) (%end-x line)) (max (%start-y line) (%end-y line))))
+(defmethod region-contains-position-p ((r line) x y)
+  (and (multiple-value-call #'ltrb-contains-position-p (box-edges r)
+         (values (fix-coordinate x) (fix-coordinate y)))
+       (multiple-value-call #'position-close-to-line-p x y (line-start-position r) (line-end-position r))))
 
-(defmethod region-equal
-    ((line1 <standard-line>) (line2 <standard-line>)) (declare (dylan-results (true? <boolean>)))
-  (or (and (and (and (equal (%start-x line1) (%start-x line2))
-   (equal (%start-y line1) (%start-y line2)))
-   (equal (%end-x line1) (%end-x line2)))
-   (equal (%end-y line1) (%end-y line2)))
-  (and (and (and (equal (%start-x line1) (%end-x line2))
-     (equal (%start-y line1) (%end-y line2)))
-     (equal (%end-x line1) (%start-x line2)))
-     (equal (%end-y line1) (%start-y line2)))))
+(defun contains-vertices-p (outer inner)
+  (every (lambda (p) (region-contains-region-p outer p)) (polygon-points inner)))
 
-(defmethod region-contains-position?
-    ((line <standard-line>) (x <real>) (y <real>)) (declare (dylan-results (true? <boolean>)))
-  (multiple-value-bind (left top right bottom) (box-edges line))
-  (and (ltrb-contains-position? left top right bottom
-                          (fix-coordinate x) (fix-coordinate y))
-  (position-close-to-line? x y
-                            (%start-x line) (%start-y line)
-                            (%end-x line) (%end-y line))))
+(defmethod region-contains-region-p ((a line) (b line))
+  (and (multiple-value-call #'region-contains-position-p a (line-start-position b))
+       (multiple-value-call #'region-contains-position-p a (line-end-position b))))
 
-(defmethod region-contains-region?
-    ((line1 <standard-line>) (line2 <standard-line>)) (declare (dylan-results (true? <boolean>)))
-  (and (region-contains-position? line1 (%start-x line2) (%start-y line2))
-  (region-contains-position? line1 (%end-x line2) (%end-y line2))))
+(declaim (ftype function line-intersects-line-p))
+(defmethod region-intersects-region-p ((a line) (b line))
+  (multiple-value-call #'line-intersects-line-p (line-start-position a) (line-end-position a)
+                                                (line-start-position b) (line-end-position b)))
 
-(defmethod region-intersects-region?
-    ((line1 <standard-line>) (line2 <standard-line>)) (declare (dylan-results (true? <boolean>)))
-  (line-intersects-line? (%start-x line1) (%start-y line1) (%end-x line1) (%end-y line1)
-                        (%start-x line2) (%start-y line2) (%end-x line2) (%end-y line2)))
-
-(defmethod region-intersection
-    ((line1 <standard-line>) (line2 <standard-line>)) (declare (dylan-results (region <region>)))
-  (cond ((region-intersects-region? line1 line2)
-    (make-line
-      (max (%start-x line1) (%start-x line2))
-       (max (%start-y line1) (%start-y line2)) (min (%end-x line1) (%end-x line2))
-       (min (%end-y line1) (%end-y line2))))
-  (t
-    $nowhere)))
+(declaim (ftype function intersect-segments))
+(defmethod region-intersection ((a line) (b line))
+  (multiple-value-call #'intersect-segments (line-start-position a) (line-end-position a)
+                                           (line-start-position b) (line-end-position b)))
 
 
 ;/ Line geometry
 
-(defmethod line-intersects-line?
-    ((sx1 <real>) (sy1 <real>) (ex1 <real>) (ey1 <real>)
-     (sx2 <real>) (sy2 <real>) (ex2 <real>) (ey2 <real>))
- (declare (dylan-results (true? <boolean>)))
-  (and (and (>= (max sx2 ex2) (min sx1 ex1))
-  (>= (max sx1 ex1) (min sx2 ex2)))
-  (progn
-      (let ((dx1 (- ex1 sx1))))
-      (let ((dy1 (- ey1 sy1))))
-      (let ((dx2 (- ex2 sx2))))
-      (let ((dy2 (- ey2 sy2))))
-      (and (equal (* dx1 dy2) (* dx2 dy1))                ; slopes equal
-      (equal (* dx1 (- sy1 sy2)) (* dy1 (- sx1 sx2)))))))
+;; Test crossings as well as collinear overlaps, including vertical segments.
+(declaim (ftype function clip-line-to-box))
+(defun intersect-segments (x y xx yy u v uu vv)
+  (let* ((dx (- xx x)) (dy (- yy y)) (du (- uu u)) (dv (- vv v))
+         (parallel (= (* dx dv) (* dy du)))                ; slopes equal
+         (a (- u x)) (b (- v y)))
+    (cond ((not parallel)
+           (let* ((det (- (* dx dv) (* dy du)))
+                  (s (/ (- (* a dv) (* b du)) det))
+                  (q (/ (- (* a dy) (* b dx)) det)))
+             (if (and (<= 0 s 1) (<= 0 q 1)) (make-point (+ x (* s dx)) (+ y (* s dy))) +nowhere+)))
+          ((= dx dy 0) (if (on-segment-p x y u v uu vv) (make-point x y) +nowhere+))
+          ((/= (* a dy) (* b dx)) +nowhere+)
+          (t (multiple-value-bind (sx sy ex ey)
+                 (clip-line-to-box x y xx yy (min u uu) (min v vv) (max u uu) (max v vv))
+               (cond ((null sx) +nowhere+)
+                     ((and (= sx ex) (= sy ey)) (make-point sx sy))
+                     (t (make-line sx sy ex ey))))))))
+
+(defun line-intersects-line-p (sx1 sy1 ex1 ey1 sx2 sy2 ex2 ey2)
+  (not (eq +nowhere+ (intersect-segments sx1 sy1 ex1 ey1 sx2 sy2 ex2 ey2))))
 
 ; Returns either the new line endpoints, or (#f,#f,#f,#f) if the line is gone
-(defmethod clip-line-to-box
-    ((x0 <real>) (y0 <real>) (x1 <real>) (y1 <real>)
-     (left <real>) (top <real>) (right <real>) (bottom <real>))
- (declare (dylan-results (x0 (false-or <real>)) (y0 (false-or <real>))
-     (x1 (false-or <real>)) (y1 (false-or <real>))))
-  (block return
-    (local (local-method clip-bound (value lower upper) (declare (dylan-results how))
-            (dylan-case
-              (< value lower) => :|below|
-              (> value upper) => :|above|
-              otherwise => nil))
-          (local-method interpolate (u0 v0 u1 v1 u) (declare (dylan-results u1))
-            (/ (+ (* (- u1 u) v0) (* (- u u0) v1)) (as <single-float> (- u1 u0)))))
-    (let ((bx0 (clip-bound x0 left right))))
-    (let ((by0 (clip-bound y0 top bottom))))
-    (let ((bx1 (clip-bound x1 left right))))
-    (let ((by1 (clip-bound y1 top bottom))))
-    (when (or (and bx0 (eq bx0 bx1)) (and by0 (eq by0 by1)))
-      (return nil nil nil nil))
-    (let ((cy0 by0)))
-    (let ((cy1 by1)))
-    (when bx0
-      (cond ((eq bx0 :|below|)
-        (setf y0 (interpolate x0 y0 x1 y1 left))
-        (setf x0 left))
-      (t        (setf ; bx0 == #"above"
-        y0 (interpolate x0 y0 x1 y1 right))
-        (setf x0 right)))
-      (setf cy0 (clip-bound y0 top bottom))
-      (when (and cy0 (eq cy0 cy1))
-        (return nil nil nil nil)))
-    (when bx1
-      (cond ((eq bx1 :|below|)
-        (setf y1 (interpolate x0 y0 x1 y1 left))
-        (setf x1 left))
-      (t        (setf ; bx1 == #"above"
-        y1 (interpolate x0 y0 x1 y1 right))
-        (setf x1 right)))
-      (setf cy1 (clip-bound y1 top bottom))
-      (when (and cy1 (eq cy0 cy1))
-        (return nil nil nil nil)))
-    (when cy0
-      (cond ((eq cy0 :|below|)
-        (setf x0 (interpolate y0 x0 y1 x1 top))
-        (setf y0 top))
-      (t        (setf ; cy0 == #"above"
-        x0 (interpolate y0 x0 y1 x1 bottom))
-        (setf y0 bottom))))
-    (when cy1
-      (cond ((eq cy1 :|below|)
-        (setf x1 (interpolate y0 x0 y1 x1 top))
-        (setf y1 top))
-      (t        (setf ; cy0 == #"above"
-        x1 (interpolate y0 x0 y1 x1 bottom))
-        (setf y1 bottom))))
-    (values x0 y0 x1 y1)))
+(defun clip-line-to-box
+    (x0 y0 x1 y1 left top right bottom)
+  (flet ((clip-bound (value lower upper)
+           (cond ((< value lower) :below)
+                 ((> value upper) :above)))
+         (interpolate (u0 v0 u1 v1 u)
+           (/ (+ (* (- u1 u) v0) (* (- u u0) v1)) (- u1 u0))))
+    (let* ((bx0 (clip-bound x0 left right))
+           (by0 (clip-bound y0 top bottom))
+           (bx1 (clip-bound x1 left right))
+           (by1 (clip-bound y1 top bottom))
+           (cy0 by0)
+           (cy1 by1))
+      (when (or (and bx0 (eq bx0 bx1)) (and by0 (eq by0 by1)))
+        (return-from clip-line-to-box (values nil nil nil nil)))
+      (when bx0
+        (cond ((eq bx0 :below)
+               (setf y0 (interpolate x0 y0 x1 y1 left)
+                     x0 left))
+              (t        (setf ; bx0 == #"above"
+                         y0 (interpolate x0 y0 x1 y1 right)
+                         x0 right)))
+        (setf cy0 (clip-bound y0 top bottom))
+        (when (and cy0 (eq cy0 cy1))
+          (return-from clip-line-to-box (values nil nil nil nil))))
+      (when bx1
+        (cond ((eq bx1 :below)
+               (setf y1 (interpolate x0 y0 x1 y1 left)
+                     x1 left))
+              (t        (setf ; bx1 == #"above"
+                         y1 (interpolate x0 y0 x1 y1 right)
+                         x1 right)))
+        (setf cy1 (clip-bound y1 top bottom))
+        (when (and cy1 (eq cy0 cy1))
+          (return-from clip-line-to-box (values nil nil nil nil))))
+      (when cy0
+        (cond ((eq cy0 :below)
+               (setf x0 (interpolate y0 x0 y1 x1 top)
+                     y0 top))
+              (t        (setf ; cy0 == #"above"
+                         x0 (interpolate y0 x0 y1 x1 bottom)
+                         y0 bottom))))
+      (when cy1
+        (cond ((eq cy1 :below)
+               (setf x1 (interpolate y0 x0 y1 x1 top)
+                     y1 top))
+              (t        (setf ; cy0 == #"above"
+                         x1 (interpolate y0 x0 y1 x1 bottom)
+                         y1 bottom))))
+      (values x0 y0 x1 y1))))
+
+(defmethod region-contains-position-p ((r polyline) x y)
+  (do-polygon-segments (lambda (a b c d)
+                         (when (region-contains-position-p (make-line a b c d) x y)
+                           (return-from region-contains-position-p t))) r)
+  nil)
+
+(defun polygon-contact-p (a b)
+  (flet ((vertex-inside (outer inner)
+           (some (lambda (p) (region-contains-region-p outer p)) (polygon-points inner))))
+    (when (or (vertex-inside a b) (and (area-p b) (vertex-inside b a)))
+      (return-from polygon-contact-p t)))
+  (do-polygon-segments
+   (lambda (x y xx yy)
+     (do-polygon-segments
+      (lambda (u v uu vv)
+        (unless (eq +nowhere+ (intersect-segments x y xx yy u v uu vv))
+          (return-from polygon-contact-p t))) b)) a)
+  nil)
+
+(defmethod region-intersects-region-p ((a polygon) (b polygon)) (polygon-contact-p a b))
+(defmethod region-intersects-region-p ((a polygon) (b line)) (polygon-contact-p a b))
+(defmethod region-intersects-region-p ((a polygon) (b polyline)) (polygon-contact-p a b))
+(defmethod region-intersects-region-p ((a line) (b polygon)) (polygon-contact-p b a))
+(defmethod region-intersects-region-p ((a polyline) (b polygon)) (polygon-contact-p b a))

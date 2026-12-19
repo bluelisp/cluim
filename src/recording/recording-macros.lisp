@@ -5,87 +5,78 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-macro with-end-of-line-action
-  (dylan-brace (with-end-of-line-action ? sheet:variable ? action:expression
-      ? : body))
-    => (dylan-brace (progn
-           (let ((with-end-of-line-action-body (lambda () ? body))))
-           (do-with-end-of-line-action ? sheet with-end-of-line-action-body ? action))))
 
-(define-macro with-end-of-page-action
-  (dylan-brace (with-end-of-page-action ? sheet:variable ? action:expression
-      ? : body))
-    => (dylan-brace (progn
-           (let ((with-end-of-page-action-body (lambda () ? body))))
-           (do-with-end-of-page-action ? sheet with-end-of-page-action-body ? action))))
+(in-package #:cluim)
 
+(export '(with-end-of-line-action with-end-of-page-action
+          with-output-recording-options with-new-output-record
+          with-output-to-output-record with-local-coordinates
+          with-first-quadrant-coordinates with-room-for-graphics
+          do-with-end-of-line-action do-with-end-of-page-action
+          do-with-output-recording-options do-with-new-output-record
+          do-with-new-output-record-1 do-with-output-to-output-record
+          do-with-local-coordinates do-with-first-quadrant-coordinates
+          do-with-room-for-graphics))
 
+(defmacro with-end-of-line-action ((sheet action) &body body)
+  `(do-with-end-of-line-action ,sheet (lambda () ,@body) ,action))
+
+(defmacro with-end-of-page-action ((sheet action) &body body)
+  `(do-with-end-of-page-action ,sheet (lambda () ,@body) ,action))
+
+; Options can be DRAW: and RECORD:.  The historical DRAW?: and RECORD?:
+; spellings remain accepted by DO-WITH-OUTPUT-RECORDING-OPTIONS.
 ; Options can be DRAW?: and RECORD?:
-(define-macro with-output-recording-options
-  (dylan-brace (with-output-recording-options ? sheet:variable &rest ? options:expression
-      ? : body))
-    => (dylan-brace (progn
-           (let ((with-output-recording-options-body (lambda () ? body))))
-           (do-with-output-recording-options
-             ? sheet with-output-recording-options-body ? options))))
+(defmacro with-output-recording-options ((sheet &rest options) &body body)
+  `(do-with-output-recording-options ,sheet (lambda () ,@body) ,@options))
 
 ; Options are output record initargs, plus RECORD-CLASS:
-(define-macro with-new-output-record
-  (dylan-brace (with-new-output-record ? (equal record:variable ?) sheet:variable &rest ? options:expression
-      ? : body))
-    => (dylan-brace (progn
-           (let ((with-new-output-record-body (lambda (? record) ? body))))
-           (do-with-new-output-record
-             ? sheet with-new-output-record-body ? options)))
-  (dylan-brace (with-new-output-record ? sheet:variable &rest ? options:expression
-      ? : body))
-    => (dylan-brace (progn
-           (let ((with-new-output-record-body (lambda (_record) (ignore _record) ? body))))
-           (do-with-new-output-record
-             ? sheet with-new-output-record-body ? options))))
+(defmacro with-new-output-record ((record-or-sheet &optional sheet-or-option
+                                                   &rest options)
+                                  &body body)
+  (if (or (null sheet-or-option) (keywordp sheet-or-option))
+      (let ((sheet record-or-sheet)
+            (options (if sheet-or-option (cons sheet-or-option options) options))
+            (record (gensym "RECORD")))
+        `(do-with-new-output-record
+          ,sheet (lambda (,record) (declare (ignore ,record)) ,@body) ,@options))
+      `(do-with-new-output-record
+        ,sheet-or-option (lambda (,record-or-sheet) ,@body)
+        ,@(when options options))))
 
 ; Options are output record initargs, plus RECORD-CLASS:
-(define-macro with-output-to-output-record
-  (dylan-brace (with-output-to-output-record ? (equal record:variable ?) sheet:variable &rest ? options:expression
-      ? : body))
-    => (dylan-brace (progn
-           (let ((with-output-to-output-record-body (lambda (? record)
-                 (with-caret-position-saved ? sheet ? body)))))
-           (do-with-output-to-output-record
-             ? sheet with-output-to-output-record-body ? options)))
-  (dylan-brace (with-output-to-output-record ? sheet:variable &rest ? options:expression
-      ? : body))
-    => (dylan-brace (progn
-           (let ((with-output-to-output-record-body (lambda (_record)
-                 (ignore _record)
-                 (with-caret-position-saved ? sheet ? body)))))
-           (do-with-output-to-output-record
-             ? sheet with-output-to-output-record-body ? options))))
-
+;
+; The original Dylan form binds a record and records into an existing sheet.
+; Early CL clients instead used (WITH-OUTPUT-TO-OUTPUT-RECORD (OUT ...) ...)
+; to construct a fresh recording medium and return its history.  Preserve that
+; form when there is no source medium, or when only :METRICS/:HISTORY options
+; are supplied; the two-argument record/source form is unambiguous.
+(defmacro with-output-to-output-record
+    ((record-or-medium &optional source-or-option &rest options) &body body)
+  (if (or (null source-or-option)
+          (member source-or-option '(:metrics :history)))
+      (let ((medium record-or-medium)
+            (options (if source-or-option (cons source-or-option options) options)))
+        `(let ((,medium (make-recording-medium ,@options)))
+           ,@body
+           (medium-output-history ,medium)))
+      (let ((options (if (and source-or-option (keywordp source-or-option))
+                         (cons source-or-option options)
+                         options)))
+        `(do-with-output-to-output-record
+          ,source-or-option
+          (lambda (,record-or-medium)
+            (with-caret-position-saved (,source-or-option) ,@body))
+          ,@options))))
 
 ;/ Graphics
 
-(define-macro with-local-coordinates
-  (dylan-brace (with-local-coordinates ? sheet:variable &rest ? options:expression
-      ? : body))
-    => (dylan-brace (progn
-           (let ((with-local-coordinates-body (lambda () ? body))))
-           (do-with-local-coordinates
-             ? sheet with-local-coordinates-body ? options))))
+(defmacro with-local-coordinates ((sheet &rest options) &body body)
+  `(do-with-local-coordinates ,sheet (lambda () ,@body) ,@options))
 
-(define-macro with-first-quadrant-coordinates
-  (dylan-brace (with-first-quadrant-coordinates ? sheet:variable &rest ? options:expression
-      ? : body))
-    => (dylan-brace (progn
-           (let ((with-first-quadrant-coordinates-body (lambda () ? body))))
-           (do-with-first-quadrant-coordinates
-             ? sheet with-first-quadrant-coordinates-body ? options))))
+(defmacro with-first-quadrant-coordinates ((sheet &rest options) &body body)
+  `(do-with-first-quadrant-coordinates ,sheet (lambda () ,@body) ,@options))
 
 ; Options are output record initargs, plus RECORD-CLASS:, X:, Y:
-(define-macro with-room-for-graphics
-  (dylan-brace (with-room-for-graphics ? sheet:variable &rest ? options:expression
-      ? : body))
-    => (dylan-brace (progn
-           (let ((with-room-for-graphics-body (lambda () ? body))))
-           (do-with-room-for-graphics
-             ? sheet with-room-for-graphics-body ? options))))
+(defmacro with-room-for-graphics ((sheet &rest options) &body body)
+  `(do-with-room-for-graphics ,sheet (lambda () ,@body) ,@options))

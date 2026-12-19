@@ -5,79 +5,60 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-;
+
+(in-package #:cluim.life)
+
 ; On-screen pattern editing + event handling
-;
 
 ; The <life-sheet> class supports double-buffering, and on-screen
 ; pattern editing.
-(defclass <life-sheet> (<drawing-pane>) ((dylan-slot
-  ; These slots are used to implement the on-screen pattern editing.
-  slot saved-row :: <integer> = -1) (dylan-slot
-  slot saved-col :: <integer> = -1) (dylan-slot
-  slot saved-val :: <integer> = set-modified (set-alive (0 , nil) , nil))))
-
+(defclass life-sheet (drawing-pane)
+  ((saved-row :initform nil :accessor saved-row)
+   (saved-column :initform nil :accessor saved-column)
+   (saved-value :initform nil :accessor saved-value)))
 
 ; This is called when the window becomes (partially) unobscured.
-; Copy the contents of the offscreen-buffer onto the screen.
-(defmethod handle-repaint
-    ((sheet <life-sheet>) (medium <medium>) (region <region>))
- (declare (dylan-results))
-  (display-board (sheet-frame sheet)))
+; Barium provides the offscreen canvas used for repainting.
+(defmethod paint-sheet ((sheet life-sheet) (medium medium) region)
+  (declare (ignore region))
+  (display-board (sheet-frame sheet) medium))
 
 
-(defmethod handler-helper               ; get it?
-    ((sheet <life-sheet>) (x <integer>) (y <integer>)
-     (dragging? <boolean>))
- (declare (dylan-results))
-  (let ((frame (sheet-frame sheet))))
-  (ensure-board frame)
-  (let ((board (current-board frame))))
-  (let ((rows (board-rows board))))    ;dimension(board, 0);
-  (let ((cols (board-columns board)))) ;dimension(board, 1);
-  ; Convert from sheet coordinates to an index into the board array.
-  ; This works for both rows and columns since the board is aligned
-  ; to the upper-left corner of the sheet.
-  (local (local-method coord-to-index ((n <integer>))
-          (floor/ n (cell-size frame))))
-  (let ((row (coord-to-index y))))
-  (let ((col (coord-to-index x))))
-  (cond ((and (and (and (>= row 0) (< row rows)) (>= col 0)) (< col cols))
-    (let ((old-val (get-cell board row col))) (declare (dylan-type old-val <integer>)))
-    (let ((was-alive? (alive? old-val))) (declare (dylan-type was-alive? <boolean>)))
-    (let ((val (cond (dragging?
-                (saved-val sheet))
-              (t
-                (cond (was-alive?
-                  (set-alive 0 nil))
-                (t
-                  (set-alive 0 t))))))))
-    (cond ((or (or (not dragging?)
-          (not (eq saved-row row)))
-          (not (eq saved-col col)))
-      (set-cell board val row col)
-      (cond ((not (eq (alive? val) (alive? old-val)))
-        (setf (live-cell-count frame)
-          (+ (live-cell-count frame) (cond (was-alive? -1) (t 1))))))
-      (display-live-cell-count frame)
-      (display-one-cell frame sheet row col)
-      (setf (saved-row sheet) row)
-      (setf (saved-col sheet) col)
-      (setf (saved-val sheet) val))))))
+(defun handler-helper                    ; get it?
+    (sheet x y dragging-p)
+  (let* ((frame (sheet-frame sheet))
+         (board (ensure-board frame))
+         ;; Convert sheet coordinates to board indices from the upper left.
+         (row (floor y (cell-size frame)))
+         (column (floor x (cell-size frame))))
+    (when (and (<= 0 row (1- (board-rows board)))
+               (<= 0 column (1- (board-columns board)))
+               (or (not dragging-p) (saved-value sheet))
+               (or (not dragging-p)
+                   (not (and (eql (saved-row sheet) row) (eql (saved-column sheet) column)))))
+      (let* ((old (get-cell board row column))
+             (value (if dragging-p (saved-value sheet)
+                        (set-alive 0 (not (alive-p old))))))
+        (set-cell board value row column)
+        (unless (eql (alive-p old) (alive-p value))
+          (update-live-cell-count frame (if (alive-p value) 1 -1)))
+        (setf (saved-row sheet) row (saved-column sheet) column (saved-value sheet) value)
+        (repaint sheet)
+        t))))
 
-
-(defmethod handle-button-event
-    ((sheet <life-sheet>) (event <button-press-event>) (b (eql $left-button)))
- (declare (dylan-results))
-  ; Only allow pattern editing while the display-thread is stopped.
-  (cond ((eq (command (sheet-frame sheet)) :|stop|)
+(defmethod handle-event ((sheet life-sheet) (event button-press-event))
+  ;; Only allow pattern editing while the simulation is stopped.
+  (when (and (= (cluim::button-mask (event-button event)) +left-button+)
+             (not (logic-timer (sheet-frame sheet))))
     (handler-helper sheet (event-x event) (event-y event) nil)
-    (clear-status-bar (sheet-frame sheet)))))
+    (clear-status-bar (sheet-frame sheet))
+    t))
 
+(defmethod handle-event ((sheet life-sheet) (event pointer-drag-event))
+  (when (not (logic-timer (sheet-frame sheet)))
+    (handler-helper sheet (event-x event) (event-y event) t)))
 
-(defmethod handle-button-event
-    ((sheet <life-sheet>) (event <pointer-drag-event>) (b (eql $left-button)))
- (declare (dylan-results))
-  ; Only allow pattern editing while the display-thread is stopped.
-  (cond ((eq (command (sheet-frame sheet)) :|stop|)
-    (handler-helper sheet (event-x event) (event-y event) t))))
+(defmethod handle-event ((sheet life-sheet) (event button-release-event))
+  (when (= (cluim::button-mask (event-button event)) +left-button+)
+    (setf (saved-value sheet) nil)
+    t))

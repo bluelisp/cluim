@@ -5,191 +5,160 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+(in-package #:cluim)
+
+(export '(table-control make-table-control table-control-view table-control-columns
+          table-column make-table-column table-column-heading table-column-width
+          table-column-alignment table-column-generator table-column-callback
+          table-item add-column remove-column))
+
 ;/ Table controls
 
-(defconstant <table-control-view> (one-of :|table| :|list| :|small-icon| :|large-icon|))
+(deftype table-control-view () '(member :table :list :small-icon :large-icon))
 
 ; The items in a table control are layed out as a sets of rows,
 ; and the rows can have multiple columns
 ; Note that items are not modelled as sheets!
-(defclass <table-control>
-    (<bordered-gadget-mixin>
-     <scrolling-gadget-mixin>
-     <action-gadget-mixin>
-     <key-press-gadget-mixin>
-     <popup-menu-gadget-mixin>
-     <basic-choice-gadget>) ((dylan-slot
-  sealed constant slot gadget-lines :: false-or (<integer>) = nil ,
-    :init-keyword :lines) (dylan-slot
-  sealed slot table-control-view :: <table-control-view> = :|table| ,
-    :init-keyword :view ,
-    :setter %table-control-view-setter) (dylan-slot
-  ; Takes an object, produces two icons -- a small and a large icon
-  sealed constant slot table-control-icon-function :: false-or (<function>) = nil ,
-    :init-keyword :icon-function) (dylan-slot
-  ; Describes each column in the table
-  sealed slot table-control-columns :: <sequence> = make (<stretchy-vector>) ,
-    :init-keyword :columns)) (declare (dylan-modifiers open abstract)))
+(defclass table-control (basic-choice-gadget)
+  ((view :initarg :view :initform :table :reader table-control-view :accessor %table-control-view)
+   ; Takes an object, produces two icons -- a small and a large icon
+   (icon-function :initarg :icon-function :initform nil :reader table-control-icon-function)
+   ; Describes each column in the table
+   (columns :initarg :columns :reader table-control-columns :accessor %table-control-columns)))
+
+(defun make-table-control (&rest initargs) (apply #'make-instance 'table-control initargs))
 
 ; 'columns' is a vector of <table-column> objects...
 ; ...or your must supply 'headings' and 'generators'
-(defmethod initialize
-    ((pane <table-control>)
-     &rest initargs
-     &key (items (vector)) columns
-     headings generators widths alignments callbacks) (declare (dylan-results))
-  (funcall ; Ensure the items are in a stretchy vector so we can use 'add!' and 'remove!'
-  apply next-method pane :items (as <stretchy-vector> items) initargs)
-  (assert (or columns (and headings generators))
-         "You must supply either columns, or headings and generators")
-  (unless columns
-    (assert (equal (size headings) (size generators))
-           "There must be as many generators as there are headings")
-    (when widths
-      (assert (equal (size headings) (size widths))
-             "There must be as many widths as there are headings"))
-    (when alignments
-      (assert (equal (size headings) (size alignments))
-             "There must be as many alignments as there are headings"))
-    (when callbacks
-      (assert (equal (size headings) (size callbacks))
-             "There must be as many callbacks as there are headings"))
-    (let ((columns (make <stretchy-vector>))))
-    (loop for i :: <integer> from 0 below size (headings) do
-      (let ((heading (aref headings i))))
-      (let ((generator (aref generators i))))
-      (let ((width (or (and widths (aref widths i)) 100))))
-      (let ((alignment (or (and alignments (aref alignments i)) :|left|))))
-      (let ((callback (or (and callbacks (aref callbacks i)) nil))))
-      (add! columns (make <table-column>
-                         :heading heading
-                         :width width
-                         :alignment alignment
-                         :generator generator
-                         :callback callback)))
-    (setf (table-control-columns pane) columns)))
+(defmethod initialize-instance :after ((pane table-control)
+                                       &key (columns nil columns-p)
+                                         (headings nil headings-p) (generators nil generators-p)
+                                         widths alignments callbacks)
+  ; Ensure the items are in a stretchy vector so we can use 'add!' and 'remove!'
+  ;; The collection superclass instead copies sequences into replaceable CL vectors.
+  (check-type (table-control-view pane) table-control-view)
+  (assert (or columns-p (and headings-p generators-p)) ()
+          "You must supply either columns, or headings and generators")
+  (setf (%table-control-columns pane)
+        (if columns-p
+            (map 'vector (lambda (column) (check-type column table-column) column) columns)
+            (let ((count (length headings)))
+              (assert (= count (length generators)) () "There must be as many generators as headings")
+              (loop for option in (list widths alignments callbacks)
+                    for name in '(:widths :alignments :callbacks)
+                    when option do (assert (= count (length option)) ()
+                                           "~S must have as many entries as headings" name))
+              (map 'vector
+                   (lambda (index)
+                     (make-table-column :heading (elt headings index)
+                                        :generator (elt generators index)
+                                        :width (or (and widths (elt widths index)) 100)
+                                        :alignment (or (and alignments (elt alignments index)) :left)
+                                        :callback (and callbacks (elt callbacks index))))
+                   (loop for index below count collect index))))))
 
-(defmethod gadget-items-setter
-    ((items <sequence>) (gadget <table-control>))
- (declare (dylan-results (items <sequence>)))
-  (funcall ; Ensure the items are in a stretchy vector so we can use 'add!' and 'remove!'
-  next-method (as <stretchy-vector> items) gadget))
+; Ensure the items are in a stretchy vector so we can use 'add!' and 'remove!'
+;; The shared item setter makes the same copy on replacement.
 
+(defclass table-column ()
+  ((heading :initarg :heading :reader table-column-heading)
+   (width :initarg :width :initform 100 :reader table-column-width)
+   (alignment :initarg :alignment :initform :left :reader table-column-alignment)
+   (generator :initarg :generator :reader table-column-generator)
+   (callback :initarg :callback :initform nil :reader table-column-callback)))
 
-(defclass <table-column> (<object>) ((dylan-slot
-  constant slot table-column-heading :: <string> ,
-    :required-init-keyword :heading) (dylan-slot
-  constant slot table-column-width :: <integer> = 100 ,
-    :init-keyword :width) (dylan-slot
-  constant slot table-column-alignment :: <x-alignment> = :|left| ,
-    :init-keyword :alignment) (dylan-slot
-  constant slot table-column-generator :: <function> ,
-    :required-init-keyword :generator) (dylan-slot
-  constant slot table-column-callback :: false-or (<function>) = nil ,
-    :init-keyword :callback)) (declare (dylan-modifiers sealed)))
+(defmethod initialize-instance :after ((column table-column) &key)
+  (unless (stringp (table-column-heading column))
+    (error 'type-error :datum (table-column-heading column) :expected-type 'string))
+  (unless (typep (table-column-width column) '(integer 1))
+    (error 'type-error :datum (table-column-width column) :expected-type '(integer 1)))
+  (unless (typep (table-column-alignment column) 'x-alignment)
+    (error 'type-error :datum (table-column-alignment column) :expected-type 'x-alignment))
+  (unless (functionp (table-column-generator column))
+    (error 'type-error :datum (table-column-generator column) :expected-type 'function))
+  (unless (or (null (table-column-callback column)) (functionp (table-column-callback column)))
+    (error 'type-error :datum (table-column-callback column) :expected-type '(or null function))))
 
-(define-domain make sealed singleton (<table-column>))
-(define-domain initialize sealed <table-column>)
+(defun make-table-column (&rest initargs) (apply #'make-instance 'table-column initargs))
 
-(defclass <table-item> (<item>) ((dylan-slot
-  sealed constant slot item-object = nil ,
-    :init-keyword :object)) (declare (dylan-modifiers open abstract)))
+(defclass table-item (item)
+  ((object :initarg :object :initform nil :reader item-object)))
 
-(define-protocol <<table-control>> <<list-control>>
-  function (add-column
-    control :: <table-control> column :: <table-column> index :: <integer>) (=>)
-  function (remove-column
-    control :: <table-control> index :: <integer>) (=>)
-  function (do-add-column
-    control :: <table-control> column :: <table-column> index :: <integer>) (=>)
-  function (do-remove-column
-    control :: <table-control> index :: <integer>) (=>)
-  ; Views, etc
-  getter (table-control-view
-    table-control :: <table-control>) (=> view :: <table-control-view>)
-  setter (table-control-view-setter
-    view :: <table-control-view> table-control :: <table-control>)
- (=> view :: <table-control-view>))
+; Views, etc
+(defmethod (setf table-control-view) (view (pane table-control))
+  (check-type view table-control-view)
+  (setf (%table-control-view pane) view)
+  (repaint pane)
+  view)
 
-
-(defmethod table-control-view-setter
-    ((view <table-control-view>) (pane <table-control>))
- (declare (dylan-results (view <table-control-view>)))
-  (setf (%table-control-view pane) view))
-
-(defmethod make-item
-    ((pane <table-control>) object &rest initargs &key) (declare (dylan-modifiers sealed))
- (declare (dylan-results (table-item <table-item>)))
-  (apply do-make-item pane <table-item> :object object initargs))
-
-(defmethod find-item
-    ((pane <table-control>) object &key) (declare (dylan-modifiers sealed))
- (declare (dylan-results (node (false-or <table-item>))))
-  (do-find-item pane object))
+(defmethod control-item-class ((pane table-control)) 'table-item)
 
 ; AFTER indicates which item to place the new item after
-(defmethod add-item
-    ((pane <table-control>) (item <table-item>) &key after) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (setf (%items ; Update the set of items, bypassing 'note-gadget-items-changed'
-  pane)
-    (add! (as <stretchy-vector> (gadget-items pane)) (item-object item)))
-  ; Update the selection by incrementing the indices of anything
-  ; after the newly added item
-  (when after
-    (let ((index (position (gadget-items pane) (item-object after)))))
-    (when index
-      (let ((selection (gadget-selection pane))))
-      (loop for i :: <integer> from 0 below size (selection) do
-        (when (> (aref selection i) index)
-          (setf (aref selection i) (+ (aref selection i) 1))))
-      (setf (%selection pane) selection)))
-  (do-add-item pane item :after after))
+; Update the set of items, bypassing 'note-gadget-items-changed'
+; Update the selection by incrementing the indices of anything
+; after the newly added item
+; Update the selection by decrementing the indices of anything
+; after the deleted item
+;; Tables inherit the same add/remove implementation as list controls.
 
-(defmethod remove-item
-    ((pane <table-control>) (item <table-item>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (setf (%items pane)
-    (remove! (as <stretchy-vector> (gadget-items pane)) (item-object item)))
-  ; Update the selection by decrementing the indices of anything
-  ; after the deleted item
-  (let ((index (position (gadget-items pane) (item-object item)))))
-  (when index
-    (let ((selection (remove (gadget-selection pane) index))))
-    (loop for i :: <integer> from 0 below size (selection) do
-      (when (> (aref selection i) index)
-        (setf (aref selection i) (- (aref selection i) 1))))
-    (setf (%selection pane) selection))
-  (do-remove-item pane item))
-
-(defmethod add-column
-    ((pane <table-control>) (column <table-column>) (index <integer>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (insert-at! (table-control-columns pane) column index)
+(defun add-column (pane column index)
   (do-add-column pane column index))
 
-(defmethod remove-column
-    ((pane <table-control>) (index <integer>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (do-remove-column pane index)
-  (remove-at! (table-control-columns pane) index))
+(defgeneric do-add-column (pane column index))
+(defmethod do-add-column ((pane table-control) column index)
+  (check-type column table-column)
+  (setf (%table-control-columns pane) (insert-collection-element (table-control-columns pane) column index))
+  (repaint pane)
+  column)
 
+(defun remove-column (pane index)
+  (do-remove-column pane index))
+
+(defgeneric do-remove-column (pane index))
+(defmethod do-remove-column ((pane table-control) index)
+  (let ((removed (aref (table-control-columns pane) index)))
+    (setf (%table-control-columns pane) (remove-collection-element (table-control-columns pane) index))
+    (repaint pane)
+    removed))
 
 ;/ Column-click callbacks
 
-(defclass <column-click-gadget-event> (<gadget-event>) ((dylan-slot
-  sealed constant slot event-column :: <table-column> ,
-    :required-init-keyword :column)) (declare (dylan-modifiers sealed)))
+(defmethod collection-header-height ((gadget table-control))
+  (if (eq (table-control-view gadget) :table) +collection-row-height+ 0))
 
-(define-domain make sealed singleton (<column-click-gadget-event>))
-(define-domain initialize sealed <column-click-gadget-event>)
+(defmethod collection-click ((gadget table-control) x y event)
+  (declare (ignore event))
+  (if (and (<= 0 y) (< y (collection-header-height gadget)))
+      (loop for column across (table-control-columns gadget)
+            for left = 0 then right
+            for right = (+ left (table-column-width column))
+            when (<= left x (1- right)) do
+              (let ((callback (table-column-callback column)))
+                ;--- Perhaps this should pass both the gadget and the column
+                (when callback (funcall callback gadget)))
+              (return))
+      (call-next-method)))
 
-(defmethod handle-event
-    ((gadget <table-control>) (event <column-click-gadget-event>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (let ((function (table-column-callback (event-column event)))))
-  ;--- Perhaps this should pass both the gadget and the column
-  (when function
-    (function gadget)))
+(defun paint-table-cells (gadget medium y color text-key)
+  (loop for column across (table-control-columns gadget)
+        for left = 0 then right
+        for right = (+ left (table-column-width column))
+        for text = (princ-to-string (funcall text-key column))
+        for free = (max 0 (- (table-column-width column) 12 (* 8 (length text))))
+        for x = (+ left 6 (case (table-column-alignment column)
+                            (:right free) ((:center :centre) (floor free 2)) (otherwise 0)))
+        do (draw-text medium text x (+ y 15) :color color)))
 
-(defun distribute-column-click-callback
-    ((gadget <table-control>) (column <table-column>)) (declare (dylan-results))
-  (distribute-event (port gadget)
-                   (make <column-click-gadget-event>
-                        :gadget gadget
-                        :column column)))
+(defmethod paint-collection-row ((gadget table-control) medium item index y selected-p)
+  (declare (ignore index))
+  (if (eq (table-control-view gadget) :table)
+      (paint-table-cells gadget medium y (if selected-p #xffffff #x222222)
+                         (lambda (column) (funcall (table-column-generator column) item)))
+      (call-next-method)))
+
+(defmethod paint-sheet :after ((gadget table-control) (medium medium) region)
+  (declare (ignore region))
+  (let ((height (collection-header-height gadget)))
+    (when (plusp height)
+      (draw-rectangle medium 1 1 (1- (sheet-size gadget)) height :filled t :color #xe8e8e8)
+      (paint-table-cells gadget medium 0 #x222222 #'table-column-heading))))

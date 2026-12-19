@@ -5,304 +5,274 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+(in-package #:cluim)
+
 ;/ Palettes
 
-(define-protocol <<palette-protocol>>
-  function (make-palette
-    port &key &allow-other-keys) (=> palette :: <palette>)
-  function (add-colors
-    palette :: <palette> &rest colors) (=> palette :: <palette>)
-  function (do-add-colors
-    palette :: <palette> &rest colors) (=>)
-  function (remove-colors
-    palette :: <palette> &rest colors) (=> palette :: <palette>)
-  function (do-remove-colors
-    palette :: <palette> &rest colors) (=>)
-  function (find-color
-    name palette &key error?) (=> color :: <color>)
-  function (allocate-color
-    color :: <color> palette :: <palette>) (=> pixel)
-  function (deallocate-color
-    color :: <color> palette :: <palette>) (=>)
-  function (update-palette-entry
-    palette :: <palette> pixel color) (=>)
-  function (update-palette-entries
-    palette :: <palette> updates) (=>)
-  getter (color-palette?
-    palette :: <palette>) (=> true? :: <boolean>)
-  getter (dynamic-palette?
-    palette :: <palette>) (=> true? :: <boolean>))
+(defgeneric make-palette (port &key &allow-other-keys))
+(defgeneric add-colors (palette &rest colors))
+(defgeneric do-add-colors (palette &rest colors))
+(defgeneric remove-colors (palette &rest colors))
+(defgeneric do-remove-colors (palette &rest colors))
+(defgeneric find-color (name palette &key error-p))
+(defgeneric allocate-color (color palette))
+(defgeneric deallocate-color (color palette))
+(defgeneric update-palette-entry (palette pixel color))
+(defgeneric update-palette-entries (palette updates))
+(defgeneric color-palette-p (palette))
+(defgeneric dynamic-palette-p (palette))
 
 
-(defclass <basic-palette> (<palette>) ((dylan-slot
-  sealed slot color-palette? :: <boolean> = nil ,
-    :init-keyword :color?) (dylan-slot
-  sealed slot dynamic-palette? :: <boolean> = nil ,
-    :init-keyword :dynamic?) (dylan-slot
-  sealed slot palette-color-cache :: <object-table> = make (<table>)) (dylan-slot
-  sealed slot palette-dynamic-color-cache :: <object-table> = make (<table>)) (dylan-slot
-  sealed slot palette-layered-color-cache :: <object-table> = make (<table>)) (dylan-slot
+(defclass basic-palette (palette)
+  ((color-p :reader color-palette-p :initform nil :initarg :color-p)
+   (dynamic-p :reader dynamic-palette-p :initform nil :initarg :dynamic-p)
+   (colors :reader palette-color-cache :initform (make-hash-table))
+   (dynamics :reader palette-dynamic-color-cache :initform (make-hash-table))
+   (layered :reader palette-layered-color-cache :initform (make-hash-table))
+   (references :reader palette-references :initform (make-hash-table))
+   (entries :reader palette-entries :initform (make-hash-table))
+   (next-cell :accessor palette-next-cell :initform 0)))
+
+(defmethod make-palette (port &key color-p dynamic-p &allow-other-keys)
+  (declare (ignore port))
+  (make-instance 'basic-palette :color-p color-p :dynamic-p dynamic-p))
+
+
+;; Keep only touched palettes in the dynamic extent of a batch. A global
+;; registry would retain every port and share mutable queues across threads.
+(defvar *palettes* nil)
+
+(defun palette-delayed-recolors (palette)
   ; A vector of pairs of (cell, color)...
-  sealed slot palette-delayed-recolors :: <stretchy-object-vector> = make (<stretchy-vector>))) (declare (dylan-modifiers open abstract primary)))
-
-(defmethod make
-    ((class (eql <palette>)) &rest initargs &key port &allow-other-keys) (declare (dylan-modifiers sealed inline))
- (declare (dylan-results (palette <palette>)))
-  (dynamic-extent initargs)
-  (apply make-palette port initargs))
+  (or (gethash palette *palettes*)
+      (setf (gethash palette *palettes*) (make-array 0 :adjustable t :fill-pointer 0))))
 
 
-(defparameter *palettes* (make <stretchy-vector>) (declare (dylan-type *palettes* <stretchy-object-vector>)))
-
-(defmethod initialize ((palette <palette>) &key)
-  (next-method)
-  (add! *palettes* palette))
-
-
-(defclass <palette-full> (<error>) ((dylan-slot
-  sealed constant slot %palette , :required-init-keyword :palette)) (declare (dylan-modifiers sealed)))
-
-(defmethod condition-to-string
-    ((condition <palette-full>)) (declare (dylan-results (string <string>)))
-  (format-to-string "The palette %= is full" (%palette condition)))
+(define-condition palette-full (error)
+  ((palette :reader full-palette :initarg :palette))
+  (:report (lambda (condition stream)
+             (format stream "The palette ~S is full" (full-palette condition)))))
 
 
-(defmethod add-colors
-    ((palette <palette>) &rest colors) (declare (dylan-results (palette <palette>)))
-  (dynamic-extent colors)
-  (let ((colors-done (list))))
-  (loop for color in colors do
-    (block
-      (push! colors-done color)
-      (allocate-color color palette)
-    (dylan-exception condition :: <palette-full>
-      (loop for color in colors-done do
-        (deallocate-color color palette))
-      (error condition))))
-  (apply do-add-colors palette colors)
+(defmethod add-colors ((palette palette) &rest colors)
+  (let ((colors-done nil))
+    (handler-case
+        (dolist (color colors)
+          ;; Only roll back allocations which actually succeeded.
+          (allocate-color color palette)
+          (push color colors-done))
+      (palette-full (condition)
+        (dolist (color colors-done)
+          (deallocate-color color palette))
+        (error condition))))
+  (apply #'do-add-colors palette colors)
   palette)
 
-(defmethod do-add-colors ((palette <palette>) &rest colors) (declare (dylan-results))
-  (dynamic-extent colors)
-  nil)
+(defmethod do-add-colors ((palette palette) &rest colors)
+  (declare (ignore colors))
+  (values))
 
-(defmethod remove-colors
-    ((palette <palette>) &rest colors) (declare (dylan-results (palette <palette>)))
-  (dynamic-extent colors)
-  (apply do-remove-colors palette colors)
-  (loop for color in colors do
+(defmethod remove-colors ((palette palette) &rest colors)
+  (apply #'do-remove-colors palette colors)
+  (dolist (color colors)
     (deallocate-color color palette))
   palette)
 
-(defmethod do-remove-colors ((palette <palette>) &rest colors) (declare (dylan-results))
-  (dynamic-extent colors)
-  nil)
+(defmethod do-remove-colors ((palette palette) &rest colors)
+  (declare (ignore colors))
+  (values))
 
 
 ;/ Dynamic Colors
 
-(define-protocol <<dynamic-color-protocol>>
-  getter (dynamic-color-color
-    dynamic-color) (=> color :: <color>)
-  setter (dynamic-color-color-setter
-    color :: <color> dynamic-color) (=> color :: <color>))
+(defgeneric dynamic-color-color (dynamic-color))
+(defgeneric (setf dynamic-color-color) (color dynamic-color))
 
 
-(defclass <dynamic-color> (<color>) ((dylan-slot
-  sealed slot dynamic-color-color :: <color> ,
-    :required-init-keyword :color ,
-    :setter %color-setter) (dylan-slot
-  sealed slot dynamic-color-palettes :: <list> = #() ,
-    :setter %palettes-setter)) (declare (dylan-modifiers sealed)))
+(defclass dynamic-color (color)
+  ((color :reader dynamic-color-color :initarg :color :type color)
+   (palettes :accessor dynamic-color-palettes :initform nil)))
 
-(defmethod dynamic-color-color-setter
-    ((color <color>) (dynamic-color <dynamic-color>)) (declare (dylan-results (color <color>)))
-  (setf (%color dynamic-color) color)
+(defgeneric recolor-dynamic-color (dynamic-color color))
+(defmethod (setf dynamic-color-color) ((color color) (dynamic-color dynamic-color))
+  (loop for next = color then (dynamic-color-color next)
+        while (typep next 'dynamic-color)
+        when (eq next dynamic-color) do (error "Circular dynamic color"))
+  (setf (slot-value dynamic-color 'color) color)
   (recolor-dynamic-color dynamic-color color)
   color)
 
-(defmethod dynamic-color-palettes-setter
-    ((palettes <list>) (dynamic-color <dynamic-color>)) (declare (dylan-results (palettes <list>)))
-  (setf (%palettes dynamic-color) palettes))
-
 ; make(<dynamic-color>) works, too
-(defun make-dynamic-color
-    ((color <color>)) (declare (dylan-modifiers inline)) (declare (dylan-results (color <dynamic-color>)))
-  (make <dynamic-color> :color color))
+(defun make-dynamic-color (color)
+  (check-type color color)
+  (make-instance 'dynamic-color :color color))
 
-(defmethod color-rgb
-    ((color <dynamic-color>))
- (declare (dylan-results (red <real>) (green <real>) (blue <real>) (opacity <real>)))
+(defmethod color-rgb ((color dynamic-color))
   (color-rgb (dynamic-color-color color)))
 
-(defmethod color-ihs
-    ((color <dynamic-color>))
- (declare (dylan-results (intensity <real>) (hue <real>) (saturation <real>) (opacity <real>)))
+(defmethod color-ihs ((color dynamic-color))
   (color-ihs (dynamic-color-color color)))
 
-(defparameter *doing-delayed-recolors* nil (declare (dylan-modifiers thread)))
+(defmethod color-luminosity ((color dynamic-color))
+  (color-luminosity (dynamic-color-color color)))
 
-(defmethod recolor-dynamic-color
-    ((dynamic-color <dynamic-color>) (color <color>)) (declare (dylan-results))
-  (cond (*doing-delayed-recolors*
-    (loop for palette in dynamic-color-palettes (dynamic-color) do
-      (let ((cell (gethash (palette-dynamic-color-cache palette) dynamic-color))))
-      (let ((recolors (palette-delayed-recolors palette))))
-      (add! recolors (pair cell color))))
-  (t
-    (loop for palette in dynamic-color-palettes (dynamic-color) do
-      (let ((cell (gethash (palette-dynamic-color-cache palette) dynamic-color))))
-      (update-palette-entry palette cell color)))))
+(defvar *doing-delayed-recolors* nil)
+
+(defmethod recolor-dynamic-color ((dynamic-color dynamic-color) (color color))
+  (dolist (palette (dynamic-color-palettes dynamic-color))
+    (let ((cell (gethash dynamic-color (palette-dynamic-color-cache palette))))
+      (if *doing-delayed-recolors*
+          (vector-push-extend (cons cell color) (palette-delayed-recolors palette))
+          (update-palette-entry palette cell color)))))
 
 ; Note that the actual color recoloring occurs on exiting the outermost
 ; call to 'with-delayed-recoloring'
-(define-macro with-delayed-recoloring
-  (dylan-brace (with-delayed-recoloring ? : body))
-    => (dylan-brace (progn
-           (let ((_doing-delayed-recolors *doing-delayed-recolors*)))
-           (dynamic-bind (equal *doing-delayed-recolors* t)
-             (block
-               ? body
-             (dylan-cleanup
-               (unless _doing-delayed-recolors
-                 (loop for _palette in *palettes* do
-                   (let ((_recolors (palette-delayed-recolors _palette))))
-                   (update-palette-entries _palette _recolors)
-                   (setf (size _recolors) 0)))))))))
+(defmacro with-delayed-recoloring (&body body)
+  (let ((outer (gensym "OUTER")))
+    `(let ((,outer *doing-delayed-recolors*)
+           (*palettes* (or *palettes* (make-hash-table)))
+           (*doing-delayed-recolors* t))
+       (unwind-protect (progn ,@body)
+         (unless ,outer
+           (let ((*doing-delayed-recolors* nil))
+             (maphash #'update-palette-entries *palettes*)))))))
+
+;; In-memory cells are independent of device pixels and can be overridden
+;; by a port. Retain the cell until the matching last REMOVE-COLORS.
+(defmethod allocate-color ((color color) (palette basic-palette))
+  (let* ((dynamic (typep color 'dynamic-color))
+         (cache (if dynamic (palette-dynamic-color-cache palette)
+                    (palette-color-cache palette))))
+    (prog1 (or (gethash color cache)
+               (let ((cell (palette-next-cell palette)))
+                 (update-palette-entry palette cell (if dynamic (dynamic-color-color color) color))
+                 (incf (palette-next-cell palette))
+                 (when dynamic (push palette (dynamic-color-palettes color)))
+                 (setf (gethash color cache) cell)))
+      (incf (gethash color (palette-references palette) 0)))))
+
+(defmethod deallocate-color ((color color) (palette basic-palette))
+  (let ((refs (palette-references palette)))
+    (when (and (gethash color refs) (zerop (decf (gethash color refs))))
+      (let ((cache (if (typep color 'dynamic-color)
+                       (progn (setf (dynamic-color-palettes color)
+                                    (remove palette (dynamic-color-palettes color)))
+                              (palette-dynamic-color-cache palette))
+                       (palette-color-cache palette))))
+        (remhash (gethash color cache) (palette-entries palette))
+        (remhash color cache)
+        (remhash color refs))))
+  (values))
+
+(defmethod update-palette-entry ((palette basic-palette) pixel color)
+  (setf (gethash pixel (palette-entries palette)) color)
+  (values))
+
+(defmethod update-palette-entries ((palette palette) updates)
+  (map nil (lambda (pair) (update-palette-entry palette (car pair) (cdr pair))) updates)
+  (values))
 
 
 ;/ Layered Colors
 
-(define-protocol <<layered-color-protocol>>)
+;; EQUAL provides the sequence equality and hash for lists of layer indices.
+(defclass layered-color-set ()
+  ((layers :reader layered-color-set-layers :initarg :layers)
+   (cache :reader layered-color-set-cache :initform (make-hash-table :test 'equal))
+   (dynamic-array :reader layered-color-set-dynamic-array :initarg :dynamic-array)))
+
+(defgeneric layered-color (layered-color-set &rest layers))
+
+(defun make-layered-color-set (&rest layers)
+  (make-instance 'layered-color-set
+    :layers (copy-list layers)
+    :dynamic-array (make-array layers)))
 
 
-(defclass <layered-color-set-table> (<table>) () (declare (dylan-modifiers sealed)))
+(defclass layered-color (ink)
+  ((set :reader layered-color-set :initarg :set)
+   (layers :reader layered-color-layers :initarg :layers)
+   (dynamic-colors :accessor %dynamic-colors :initform nil)))
 
-(defmethod table-protocol
-    ((table <layered-color-set-table>)) (declare (dylan-modifiers sealed))
- (declare (dylan-results (test <function>) (hash <function>)))
-  (values = sequence-hash))
+(defun make-layered-color (set layers)
+  (make-instance 'layered-color :set set :layers layers))
 
+(defun do-layered-colors (function set &key layers)
+  (labels ((do-layers (layers set-layers dimensions)
+             (cond ((null set-layers)
+                    (funcall function (reverse dimensions)))
+                   ((first layers)
+                    (do-layers (rest layers) (rest set-layers) (cons (first layers) dimensions)))
+                   (t
+                    (dotimes (i (first set-layers))
+                      (do-layers (rest layers) (rest set-layers) (cons i dimensions)))))))
+    (do-layers layers (layered-color-set-layers set) nil)))
 
-(defclass <layered-color-set> (<object>) ((dylan-slot
-  sealed slot layered-color-set-layers = #() ,
-    :init-keyword :layers) (dylan-slot
-  sealed slot layered-color-set-cache = make (<layered-color-set-table>)) (dylan-slot
-  sealed slot layered-color-set-dynamic-array ,
-    :init-keyword :dynamic-array)) (declare (dylan-modifiers sealed)))
-
-(defgeneric layered-color (layered-color-set &rest layers) (declare (dylan-modifiers open)))
-
-(defun make-layered-color-set
-    (&rest layers) (declare (dylan-modifiers inline)) (declare (dylan-results (color-set <layered-color-set>)))
-  (make <layered-color-set>
-       :layers (copy-sequence layers)
-       :dynamic-array (make <array> :dimensions layers)))
-
-
-(defclass <layered-color> (<ink>) ((dylan-slot
-  sealed slot layered-color-set ,
-    :init-keyword :set) (dylan-slot
-  sealed slot layered-color-layers = #[] ,
-    :init-keyword :layers) (dylan-slot
-  sealed slot %dynamic-colors = #[])) (declare (dylan-modifiers sealed)))
-
-(defun make-layered-color
-    (set layers) (declare (dylan-modifiers inline)) (declare (dylan-results (layered-color <layered-color>)))
-  (make <layered-color> :set set :layers layers))
-
-(defmethod do-layered-colors
-    ((function <function>) (set <layered-color-set>) &key (layers (list))) (declare (dylan-results))
-  (local (local-method do-layers (layers set-layers dims) (declare (dylan-results))
-          (cond ((empty? set-layers)
-            (function dimensions))
-          (t
-            (let ((layer (head layers))))
-            (let ((rest-layers (tail layers))))
-            (let ((set-layer (head set-layers))) (declare (dylan-type set-layer <integer>)))
-            (let ((rest-set-layers (tail set-layers))))
-            (let ((rest-dims (tail dims))))
-            (cond (layer
-              (setf (head dims) layer)
-              (do-layers rest-layers rest-set-layers rest-dims))
-            (t
-              (loop for i :: <integer> from 0 below set-layer do
-                (setf (head dims) i)
-                (do-layers rest-layers rest-set-layers rest-dims))))))))
-  (let ((set-layers (layered-color-set-layers set))))
-  (let ((dimensions (make <list> :size (size set-layers)))))
-  (do-layers (as <list> layers) set-layers dimensions))
-
-(defmethod initialize
-    ((set <layered-color-set>) &key dynamic-array) (declare (dylan-modifiers sealed))
-  (next-method)
+(defmethod initialize-instance :after ((set layered-color-set) &key dynamic-array)
   (do-layered-colors
-    (lambda (dimensions)
-       (apply aref-setter (make-dynamic-color $black) dynamic-array dimensions))
-     set))
+   (lambda (dimensions)
+     (setf (apply #'aref dynamic-array dimensions) (make-dynamic-color +black+)))
+   set))
 
-(defmethod layered-color
-    ((set <layered-color-set>) &rest layers) (declare (dylan-results (color <layered-color>)))
-  (let ((cache (layered-color-set-cache set))))
-  (or (gethash cache layers)
-  (progn
-      (let ((layers (copy-sequence layers))))
-      (setf (gethash cache layers) (make-layered-color set layers)))))
+(defmethod layered-color ((set layered-color-set) &rest layers)
+  (let ((cache (layered-color-set-cache set)))
+    (or (gethash layers cache)
+        (let ((layers (copy-list layers)))
+          (assert (<= (length layers) (length (layered-color-set-layers set))))
+          (loop for layer in layers for size in (layered-color-set-layers set)
+                when layer do (assert (and (integerp layer) (<= 0 layer) (< layer size))))
+          (setf (gethash layers cache) (make-layered-color set layers))))))
 
-(defmethod layered-color-color-setter
-    ((color <color>) (layered-color <layered-color>)) (declare (dylan-results (color <color>)))
+(defgeneric layered-color-dynamic-colors (layered-color))
+(defgeneric (setf layered-color-color) (color layered-color))
+(defmethod (setf layered-color-color) ((color color) (layered-color layered-color))
   (with-delayed-recoloring
-    (loop for dynamic-color in layered-color-dynamic-colors (layered-color) do
+    (loop for dynamic-color across (layered-color-dynamic-colors layered-color) do
       (setf (dynamic-color-color dynamic-color) color)))
   color)
 
 ; 'layered-color-dynamic-colors' should not be exported to the user.  It
 ; is important that these dynamics are not drawn with.  Instead, the
 ; fully specified layered is used.
-(defmethod layered-color-dynamic-colors
-    ((layered-color <layered-color>)) (declare (dylan-results (dynamic-colors <sequence>)))
-  (cond ((not (empty? (%dynamic-colors layered-color)))
-    (%dynamic-colors layered-color))
-  (t
-    (setf (%dynamic-colors layered-color)
-      (progn
-           (let ((dynamic-array (layered-color-set-dynamic-array (layered-color-set layered-color)))))
-           (let ((dynamics (make <stretchy-vector>))) (declare (dylan-type dynamics <stretchy-object-vector>)))
-           (do-layered-colors
-             (lambda (dimensions)
-                (add! dynamics (apply aref dynamic-array dimensions)))
-              (layered-color-set layered-color)
-              :layers (layered-color-layers layered-color))
-           dynamics)))))
+(defmethod layered-color-dynamic-colors ((layered-color layered-color))
+  (or (%dynamic-colors layered-color)
+      (setf (%dynamic-colors layered-color)
+            (let* ((set (layered-color-set layered-color))
+                   (dynamic-array (layered-color-set-dynamic-array set))
+                   (dynamics (make-array 0 :adjustable t :fill-pointer 0)))
+              (do-layered-colors
+               (lambda (dimensions)
+                 (vector-push-extend (apply #'aref dynamic-array dimensions) dynamics))
+               set :layers (layered-color-layers layered-color))
+              dynamics))))
+
+(defun layered-color-color (layered-color)
+  (let ((colors (layered-color-dynamic-colors layered-color)))
+    (unless (= (length colors) 1) (error "Drawing requires a single layered color."))
+    (dynamic-color-color (aref colors 0))))
 
 
 ;/ Color constants
 
-(defclass <color-not-found> (<error>) ((dylan-slot
-  sealed constant slot %color , :required-init-keyword :color)) (declare (dylan-modifiers sealed)))
-
-(defmethod condition-to-string
-    ((condition <color-not-found>)) (declare (dylan-results (string <string>)))
-  (format-to-string "The color named %= was not found" (%color condition)))
+(define-condition color-not-found (error)
+  ((color :reader missing-color :initarg :color))
+  (:report (lambda (condition stream)
+             (format stream "The color named ~S was not found" (missing-color condition)))))
 
 
 ; Silly canned color table for people who don't implement real palettes
-(defparameter $default-named-color-table (make <table>) (declare (dylan-type $default-named-color-table <object-table>)))
+(defparameter $default-named-color-table (make-hash-table :test 'equalp))
 
 ; Simplest possible palette returns canned, silly X Windows colors
-(defmethod find-color
-    (name (palette <basic-palette>) &key (error? t)) (declare (dylan-results (color <color>)))
-  (let ((color (element $default-named-color-table name :default nil))))
-  (cond ((and (not color) error?)
-    (error (make <color-not-found> :color name)))
-  (t
-    color)))
+(defmethod find-color (name (palette basic-palette) &key (error-p t))
+  (or (gethash (string name) $default-named-color-table)
+      (when error-p (error 'color-not-found :color name))))
 
 
-(define-macro named-color-definer
-  (dylan-brace define named-color ? : (equal name (values ? red:expression ? green:expression ? blue:expression)))
-    => (dylan-brace (setf (aref $default-named-color-table ? :|name|)
-           (make-rgb-color ? (/ red 255.0) ? (/ green 255.0) ? (/ blue 255.0)))))
+(defmacro define-named-color (name components)
+  `(multiple-value-bind (red green blue) ,components
+     (setf (gethash ,(symbol-name name) $default-named-color-table)
+           (make-rgb-color (/ red 255.0) (/ green 255.0) (/ blue 255.0)))))
 
 ; Default values for named colors -- the primaries
 (define-named-color red (values 255 0 0))

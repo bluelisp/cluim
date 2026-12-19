@@ -5,10 +5,18 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-library duim-utilities
-  use dylan
-  use common-dylan
-  use collections
+(defpackage #:cluim.utilities
+  (:use #:cl #:cluim)
+  (:nicknames #:duim-utilities))
 
-  export duim-utilities
-  export duim-imports)
+(defpackage #:cluim.imports
+  (:use #:cl)
+  (:nicknames #:duim-imports))
+
+(in-package #:cluim)
+
+(defun publish-interface (symbols &rest packages)
+  "Expose the same CLOS and accessor symbols through each public interface."
+  (dolist (package packages)
+    (import symbols package)
+    (export symbols package)))

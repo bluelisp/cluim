@@ -5,120 +5,92 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+(in-package #:cluim)
+
+(export '(contain make-container make-container-frame container-frame
+          container-uses-own-thread-p *contain-uses-own-thread-p*))
+
 ;/ Containers
 
-(define-protocol <<contain-protocol>>
-  function (contain
-    object &key &allow-other-keys) (=> object frame :: <frame>)
-  function (make-container
-    object &key &allow-other-keys) (=> frame :: <frame>))
+(defvar *contain-uses-own-thread-p* nil)
 
-(defparameter *contain-uses-own-thread?* nil (declare (dylan-type *contain-uses-own-thread?* <boolean>)))
+(defgeneric contain (object &key &allow-other-keys))
+(defgeneric make-container (object &key &allow-other-keys))
 
 (defmethod contain
-    (pane &rest initargs &key (own-thread? *contain-uses-own-thread?*) &allow-other-keys)
- (declare (dylan-results (pane <sheet>) (frame <frame>)))
-  (dynamic-extent initargs)
-  (with-keywords-removed (equal initargs initargs) (vector :owner)
-    (let ((container (apply make-container pane initargs))))
-    (local (local-method start-container-frame () (declare (dylan-results))
-            (with-abort-restart
-              (start-frame container))))
-    (cond (own-thread?
-      (make <thread>
-           :name (frame-title container)
-           :function start-container-frame))
-    (t
-      (start-container-frame)))
+    (pane &rest initargs &key (own-thread-p *contain-uses-own-thread-p*) &allow-other-keys)
+  (let* ((container-arguments (%remove-plist-keys initargs '(:owner :own-thread-p)))
+         (container (apply #'make-container pane container-arguments)))
+    (flet ((start-container-frame ()
+             (with-simple-restart (abort "Exit frame ~A"
+                                         (or (frame-title container) "Unnamed frame"))
+               (start-frame container))))
+      (cond (own-thread-p
+             #+sb-thread (sb-thread:make-thread #'start-container-frame
+                                                :name (frame-title container))
+             #+ccl (ccl:process-run-function (or (frame-title container) "Container")
+                                             #'start-container-frame)
+             #-(or sb-thread ccl) (start-container-frame))
+            (t (start-container-frame))))
     (values pane container)))
 
-(defmethod contain
-    ((class <class>) &rest initargs &key)
- (declare (dylan-results (pane <sheet>) (frame <frame>)))
-  (dynamic-extent initargs)
-  (apply contain (make class) initargs))
+(defmethod contain ((class class) &rest initargs &key &allow-other-keys)
+  (apply #'contain (make-instance class) initargs))
 
-(defmethod make-container
-    ((frame <frame>) &rest initargs &key) (declare (dylan-results (frame <frame>)))
-  (ignore initargs)
+(defmethod make-container ((frame frame) &rest initargs &key &allow-other-keys)
+  (declare (ignore initargs))
   frame)
 
 
 ;/ Container frames
 
-(defclass <container-frame> (<simple-frame>) ((dylan-slot
-  sealed constant slot container-uses-own-thread? :: <boolean> = *contain-uses-own-thread?* ,
-    :init-keyword :own-thread?)) (declare (dylan-modifiers sealed)))
-
-(define-domain make sealed singleton (<container-frame>))
-(define-domain initialize sealed <container-frame>)
+(defclass container-frame (simple-frame)
+  ((own-thread-p :initarg :own-thread-p :initform *contain-uses-own-thread-p*
+                 :reader container-uses-own-thread-p)))
 
 ; Wraps an object into a container frame
-(defmethod make-container-frame
-    (object &rest initargs
-     &key (own-thread? *contain-uses-own-thread?*) &allow-other-keys) (declare (dylan-results (frame <frame>)))
-  (dynamic-extent initargs)
-  (apply make <container-frame> :title "Container" initargs))
+(defun make-container-frame
+    (object &rest initargs &key (own-thread-p *contain-uses-own-thread-p*) &allow-other-keys)
+  (declare (ignore object own-thread-p))
+  (apply #'make-instance 'container-frame :title "Container" initargs))
 
 
 ;/ General containers
 
-(defmethod make-container
-    ((layout <layout-pane>) &rest initargs &key) (declare (dylan-results (frame <frame>)))
-  (dynamic-extent initargs)
-  (apply make-container-frame layout :layout layout initargs))
+(defmethod make-container ((layout layout-pane) &rest initargs &key &allow-other-keys)
+  (apply #'make-container-frame layout :layout layout initargs))
 
-(defmethod make-container
-    ((sheet <sheet>) &rest initargs &key) (declare (dylan-results (frame <frame>)))
-  (dynamic-extent initargs)
-  (apply make-container
-        (make <column-layout> :children (vector sheet))
-        initargs))
+(defmethod make-container ((sheet sheet) &rest initargs &key &allow-other-keys)
+  (apply #'make-container (make-instance 'column-layout :children (list sheet)) initargs))
 
 
 ;/ Menu containers
 
-(defmethod make-container
-    ((menu-bar <menu-bar>) &rest initargs &key) (declare (dylan-results (frame <frame>)))
-  (dynamic-extent initargs)
-  (apply make-container-frame menu-bar :menu-bar menu-bar initargs))
+(defmethod make-container ((menu-bar menu-bar) &rest initargs &key &allow-other-keys)
+  (apply #'make-container-frame menu-bar :menu-bar menu-bar initargs))
 
-(defmethod make-container
-    ((menu <menu>) &rest initargs &key) (declare (dylan-results (frame <frame>)))
-  (dynamic-extent initargs)
-  (apply make-container (make <menu-bar> :children (vector menu)) initargs))
+(defmethod make-container ((menu menu) &rest initargs &key &allow-other-keys)
+  (apply #'make-container (make-instance 'menu-bar :children (list menu)) initargs))
 
-(defmethod make-container
-    ((component <menu-box>) &rest initargs &key) (declare (dylan-results (frame <frame>)))
-  (dynamic-extent initargs)
-  (apply make-container
-        (make <menu> :label "Menu" :children (vector component)) initargs))
+(defmethod make-container ((component menu-box) &rest initargs &key &allow-other-keys)
+  (apply #'make-container
+         (make-instance 'menu :label "Menu" :children (list component)) initargs))
 
-(defmethod make-container
-    ((button <menu-button>) &rest initargs &key) (declare (dylan-results (frame <frame>)))
-  (dynamic-extent initargs)
-  (apply make-container
-        (make <menu> :label "Menu" :children (vector button)) initargs))
+(defmethod make-container ((button menu-button) &rest initargs &key &allow-other-keys)
+  (apply #'make-container
+         (make-instance 'menu :label "Menu" :children (list button)) initargs))
 
 
 ;/ Command table containers
 
-(defmethod make-container
-    ((command-table <command-table>) &rest initargs &key) (declare (dylan-results (frame <frame>)))
-  (dynamic-extent initargs)
-  (apply make-container-frame command-table
-        :command-table command-table
-        initargs))
+(defmethod make-container ((command-table command-table) &rest initargs &key &allow-other-keys)
+  (apply #'make-container-frame command-table :command-table command-table initargs))
 
 
 ;/ Status bar and tool bar containers
 
-(defmethod make-container
-    ((status-bar <status-bar>) &rest initargs &key) (declare (dylan-results (frame <frame>)))
-  (dynamic-extent initargs)
-  (apply make-container-frame status-bar :status-bar status-bar initargs))
+(defmethod make-container ((status-bar status-bar) &rest initargs &key &allow-other-keys)
+  (apply #'make-container-frame status-bar :status-bar status-bar initargs))
 
-(defmethod make-container
-    ((tool-bar <tool-bar>) &rest initargs &key) (declare (dylan-results (frame <frame>)))
-  (dynamic-extent initargs)
-  (apply make-container-frame tool-bar :tool-bar tool-bar initargs))
+(defmethod make-container ((tool-bar tool-bar) &rest initargs &key &allow-other-keys)
+  (apply #'make-container-frame tool-bar :tool-bar tool-bar initargs))

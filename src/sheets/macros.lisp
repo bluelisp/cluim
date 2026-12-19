@@ -7,109 +7,80 @@
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
 ;/ Macros that are best defined early on
 
+(in-package #:cluim)
+
+(export '(with-sheet-medium with-temporary-medium with-drawing-options with-pen
+          with-brush with-text-style with-atomic-redisplay with-transform
+          with-translation with-rotation with-scaling with-identity-transform
+          with-clipping-region with-frame-manager))
+
 ;/ Medium binding macros
 
 ; Allocates a medium, and attaches it to the sheet
-(define-macro with-sheet-medium
-  (dylan-brace (with-sheet-medium ? (equal medium:name ?) sheet:expression ? : body))
-    => (dylan-brace (progn
-           (let ((with-sheet-medium-body (lambda (? medium) ? body))))
-           (do-with-sheet-medium ? sheet with-sheet-medium-body))))
+(defmacro with-sheet-medium ((medium sheet) &body body)
+  `(do-with-sheet-medium ,sheet (lambda (,medium) ,@body)))
 
 ; Allocates a temporary medium, and attaches it to the sheet
-(define-macro with-temporary-medium
-  (dylan-brace (with-temporary-medium ? (equal medium:name ?) sheet:expression ? : body))
-    => (dylan-brace (progn
-           (let ((_sheet ?))) sheet
-           (let ((? nil))) (equal medium (allocate-medium (port _sheet) _sheet))
-           (block
-             ? body
-           (dylan-cleanup
-             (deallocate-medium (port _sheet) ? medium))))))
+(defmacro with-temporary-medium ((medium sheet) &body body)
+  (let ((s (gensym "SHEET")) (p (gensym "PORT")) (m (gensym "MEDIUM")))
+    `(let* ((,s ,sheet) (,p (port ,s)) (,m (allocate-medium ,p ,s)))
+       (unwind-protect (let ((,medium ,m)) ,@body)
+         (deallocate-medium ,p ,m)))))
 
 
 ;/ Drawing state macros
 
-(define-macro with-drawing-options
-  (dylan-brace (with-drawing-options ? medium:name &rest ? options:expression ? : body))
-    => (dylan-brace (progn
-           (let ((with-drawing-options-body (lambda () ? body))))
-           (do-with-drawing-options ? medium with-drawing-options-body ? options))))
+(defmacro with-drawing-options ((medium &rest options) &body body)
+  `(do-with-drawing-options ,medium (lambda () ,@body) ,@options))
 
-(define-macro with-pen
-  (dylan-brace (with-pen ? medium:name &rest ? options:expression ? : body))
-    => (dylan-brace (progn
-           (let ((with-pen-body (lambda () ? body))))
-           (let ((_pen (make <pen> ? options))))
-           (do-with-drawing-options ? medium with-pen-body :pen _pen))))
+(defmacro with-pen ((medium &rest options) &body body)
+  `(with-drawing-options (,medium :pen (make-pen ,@options)) ,@body))
 
-(define-macro with-brush
-  (dylan-brace (with-brush ? medium:name &rest ? options:expression ? : body))
-    => (dylan-brace (progn
-           (let ((with-brush-body (lambda () ? body))))
-           (let ((_brush (make <brush> ? options))))
-           (do-with-drawing-options ? medium with-brush-body :brush _brush))))
+(defmacro with-brush ((medium &rest options) &body body)
+  `(with-drawing-options (,medium :brush (make-brush ,@options)) ,@body))
 
-(define-macro with-text-style
-  (dylan-brace (with-text-style ? medium:name &rest ? options:expression ? : body))
-    => (dylan-brace (progn
-           (let ((with-text-style-body (lambda () ? body))))
-           (let ((_text-style (make <text-style> ? options))))
-           (do-with-text-style ? medium with-text-style-body _text-style))))
+(defmacro with-text-style ((medium &rest options) &body body)
+  `(do-with-text-style ,medium (lambda () ,@body) (make-text-style ,@options)))
 
 
-(define-macro with-atomic-redisplay
-  (dylan-brace (with-atomic-redisplay ? sheet:name ? : body))
-    => (dylan-brace (progn
-           (let ((with-atomic-redisplay-body (lambda (? sheet) ? body))))
-           (do-with-atomic-redisplay ? sheet with-atomic-redisplay-body))))
+(defmacro with-atomic-redisplay ((sheet) &body body)
+  `(do-with-atomic-redisplay ,sheet (lambda (,sheet) (declare (ignorable ,sheet)) ,@body)))
 
 
 ;/ Medium transform hacking
 
-(define-macro with-transform
-  (dylan-brace (with-transform ? medium:name ? transform:expression ? : body))
-    => (dylan-brace (progn
-           (let ((with-transform-body (lambda () ? body))))
-           (do-with-transform ? medium with-transform-body ? transform))))
+(defmacro with-transform ((medium transform) &body body)
+  `(do-with-transform ,medium (lambda () ,@body) ,transform))
 
-(define-macro with-translation
-  (dylan-brace (with-translation ? medium:name ? dx:expression ? dy:expression
-      ? : body))
-    => (dylan-brace (with-transform ? medium (make-translation-transform ? dx ? dy)
-           ? body)))
+(defmacro with-translation ((medium dx dy) &body body)
+  `(with-transform (,medium (make-translation-transform ,dx ,dy)) ,@body))
 
-(define-macro with-rotation
-  (dylan-brace (with-rotation ? medium:name ? angle:expression &key ? x:expression ? y:expression
-      ? : body))
-    => (dylan-brace (with-transform ? medium (make-rotation-transform ? angle :origin-x ? x :origin-y ? y)
-           ? body))
-  (dylan-brace (with-rotation ? medium:name ? angle:expression
-      ? : body))
-    => (dylan-brace (with-transform ? medium (make-rotation-transform ? angle)
-           ? body)))
+(defmacro with-rotation ((medium angle &key (x 0) (y 0)) &body body)
+  `(with-transform (,medium (make-rotation-transform ,angle :origin-x ,x :origin-y ,y))
+     ,@body))
 
-(define-macro with-scaling
-  (dylan-brace (with-scaling ? medium:name ? sx:expression ? sy:expression
-      ? : body))
-    => (dylan-brace (with-transform ? medium (make-scaling-transform ? sx ? sy)
-           ? body)))
+(defmacro with-scaling ((medium sx sy) &body body)
+  `(with-transform (,medium (make-scaling-transform ,sx ,sy)) ,@body))
 
-(define-macro with-identity-transform
-  (dylan-brace (with-identity-transform ? medium:name ? : body))
-    => (dylan-brace (dynamic-bind (equal (medium-transform ? medium) $identity-transform)
-           ? body)))
+(defmacro with-identity-transform ((medium) &body body)
+  (let ((m (gensym)) (saved (gensym)))
+    `(let* ((,m ,medium) (,saved (medium-transform ,m)))
+       (unwind-protect
+           (progn (setf (medium-transform ,m) +identity-transform+) ,@body)
+         (setf (medium-transform ,m) ,saved)))))
 
 
-(define-macro with-clipping-region
-  (dylan-brace (with-clipping-region ? medium:name ? region:expression ? : body))
-    => (dylan-brace (dynamic-bind (equal (medium-clipping-region ? medium) ?) region
-           ? body)))
+(defmacro with-clipping-region ((medium region) &body body)
+  (let ((m (gensym)) (saved (gensym)))
+    `(let* ((,m ,medium) (,saved (medium-clipping-region ,m)))
+       (unwind-protect
+           (progn (setf (medium-clipping-region ,m) ,region) ,@body)
+         (setf (medium-clipping-region ,m) ,saved)))))
 
 
 ;/ Frame managers
 
-(define-macro with-frame-manager
-  (dylan-brace (with-frame-manager ? framem:expression ? : body))
-    => (dylan-brace (dynamic-bind (equal *current-frame-manager* ?) framem
-           ? body)))
+(defmacro with-frame-manager ((manager) &body body)
+  `(let ((*current-frame-manager* ,manager))
+     (declare (special *current-frame-manager*))
+     ,@body))

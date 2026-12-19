@@ -5,527 +5,436 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim)
+
+(export '(basic-graph-record tree-graph-record dag-graph-record graph-node-record
+          graph-edge-record line-graph-edge arrow-graph-edge
+          graph-root-nodes graph-node-table graph-properties graph-node-x graph-node-y
+          node-object node-parents node-children node-generation graph-edge-from-node
+          graph-edge-to-node edge-attachment-points generate-graph-nodes graph-node-p
+          layout-graph-nodes layout-graph-edges format-graph-from-roots traverse-graph
+          *inter-generation-separation* *intra-generation-separation*))
+
 ;/ Graph formatting
 
 ; The basic graph output record class
-(defclass <basic-graph-record> (<sequence-record>) ((dylan-slot
-  ; The output records corresponding to the root nodes
-  sealed slot graph-root-nodes :: <sequence> = #[] ,
-    :init-keyword :root-nodes) (dylan-slot
-  sealed slot graph-node-table :: false-or (<table>) = nil ,
-    :init-keyword :node-table) (dylan-slot
-  ; Stores things like :ORIENTATION, :MERGE-DUPLICATES?, etc.
-  sealed slot graph-properties :: <sequence> = #[] ,
-    :init-keyword :properties) (dylan-slot
-  ; A few things to make this act like a tree control...
-  sealed slot tree-control-children-generator :: <function> ,
-    :required-init-keyword :children-generator) (dylan-slot
-  sealed slot tree-control-children-predicate :: false-or (<function>) ,
-    :required-init-keyword :children-predicate)) (declare (dylan-modifiers open abstract)))
+(defclass basic-graph-record (sequence-record)
+  (; The output records corresponding to the root nodes
+   (root-nodes :initarg :root-nodes :initform #() :accessor graph-root-nodes)
+   (node-table :initarg :node-table :initform nil :accessor graph-node-table)
+   ; Stores things like :ORIENTATION, :MERGE-DUPLICATES?, etc.
+   (properties :initarg :properties :initform nil :reader graph-properties)
+   ; A few things to make this act like a tree control...
+   (children-generator :initarg :children-generator :initform nil
+                       :reader tree-control-children-generator)
+   (children-predicate :initarg :children-predicate :initform nil
+                       :reader tree-control-children-predicate)))
 
 ; Skip the 'update-region-for-new-child', because we're going to do
 ; layout and 'recompute-region' right away
-(defmethod note-child-added
-    ((record <basic-graph-record>) (child <output-record>)) (declare (dylan-results))
-  (note-child-added-1 record child))
+;; The CL record also keeps parent links live during layout.
 
 ; Recover the hash table during incremental redisplay
-(defmethod match-output-records
-    ((record <basic-graph-record>) &key node-table &allow-other-keys) (declare (dylan-results (true? <boolean>)))
-  (block
-    (next-method)
-  (dylan-afterwards
-    (when node-table
-      (setf (graph-node-table record) node-table)))))
-
+;; The current formatter supplies the node table when it creates the record.
 
 ; The basic graph node output record class
 ;--- Should we store the in and out edges for each node?
-(defclass <graph-node-record> (<sequence-record>) ((dylan-slot
-  ; The output records corresponding to this node's parents and children
-  sealed slot node-parents :: <sequence> = #[] ,
-    :init-keyword :node-parents) (dylan-slot
-  sealed slot node-children :: <sequence> = #[] ,
-    :init-keyword :node-children) (dylan-slot
-  sealed slot node-object ,
-    :required-init-keyword :object) (dylan-slot
-  sealed slot node-generation :: <integer> = 0 ,
-    :init-keyword :generation)) (declare (dylan-modifiers sealed)))
+(defclass graph-node-record (sequence-record)
+  (; The output records corresponding to this node's parents and children
+   (node-parents :initarg :node-parents :initform (make-array 0 :adjustable t :fill-pointer 0)
+                 :accessor node-parents)
+   (node-children :initarg :node-children :initform (make-array 0 :adjustable t :fill-pointer 0)
+                  :accessor node-children)
+   (node-object :initarg :object :initform nil :accessor node-object)
+   (node-generation :initarg :generation :initform 0 :accessor node-generation)))
 
-(defmethod graph-node? (object) (declare (dylan-results (true? <boolean>))) nil)
-(defmethod graph-node? ((object <graph-node-record>)) (declare (dylan-results (true? <boolean>))) t)
+(defun graph-node-p (object) (typep object 'graph-node-record))
 
-(defmethod initialize ((node <graph-node-record>) &key key test)
-  (ignore key test)
-  (next-method))
+(defmethod initialize-instance :after ((node graph-node-record) &key key test)
+  (declare (ignore key test))
+  (setf (node-parents node) (coerce (node-parents node) 'vector)
+        (node-children node) (coerce (node-children node) 'vector)))
 
-(define-output-record-constructor <graph-node-record>
-    &key parent , sheet , region , transform ,
-          :node-children children , :node-parents parents , object , key , test
-  :parent parent , :sheet sheet ,
-  :region region , :transform transform ,
-  :node-children children , :node-parents parents , :object object
-end)
-
-(defmethod graph-node-x ((node <graph-node-record>)) (declare (dylan-results x))
-  (multiple-value-bind (x y) (sheet-position node))
-  (ignore y)
-  x)
-
-(defmethod graph-node-x-setter (new-x (node <graph-node-record>)) (declare (dylan-results x))
-  (multiple-value-bind (x y) (sheet-position node))
-  (ignore x)
-  (%set-sheet-position node new-x y))
-
-(defmethod graph-node-y ((node <graph-node-record>)) (declare (dylan-results y))
-  (multiple-value-bind (x y) (sheet-position node))
-  (ignore x)
-  y)
-
-(defmethod graph-node-y-setter (new-y (node <graph-node-record>)) (declare (dylan-results y))
-  (multiple-value-bind (x y) (sheet-position node))
-  (ignore y)
-  (%set-sheet-position node x new-y))
+(defun graph-node-x (node) (nth-value 0 (sheet-position node)))
+(defun (setf graph-node-x) (new-x node)
+  (multiple-value-bind (x y) (sheet-position node)
+    (declare (ignore x))
+    (%set-sheet-position node new-x y))
+  new-x)
+(defun graph-node-y (node) (nth-value 1 (sheet-position node)))
+(defun (setf graph-node-y) (new-y node)
+  (multiple-value-bind (x y) (sheet-position node)
+    (declare (ignore y))
+    (%set-sheet-position node x new-y))
+  new-y)
 
 ; Graph node output records match if their objects match
 (defmethod match-output-records
-    ((record <graph-node-record>)
-     &key object (key identity) (test ==) &allow-other-keys) (declare (dylan-results (true? <boolean>)))
-  (when (or (and (not object) (not (node-object record)))
-        (test (key object) (key (node-object record))))
-    (setf (size (node-children record)) 0)
+    ((record graph-node-record) &key object (key #'identity) (test #'eql) &allow-other-keys)
+  (when (funcall test (funcall key object) (funcall key (node-object record)))
+    (setf (fill-pointer (node-children record)) 0)
     t))
 
-
 ; The basic graph edge output record class
-(defclass <graph-edge-record> (<basic-leaf-record>) ((dylan-slot
-  sealed slot graph-edge-from-node :: <graph-node-record> ,
-    :required-init-keyword :from-node) (dylan-slot
-  sealed slot graph-edge-to-node :: <graph-node-record> ,
-    :required-init-keyword :to-node) (dylan-slot
-  sealed slot %x1 :: <integer> ,
-    :required-init-keyword :x1) (dylan-slot
-  sealed slot %y1 :: <integer> ,
-    :required-init-keyword :y1) (dylan-slot
-  sealed slot %x2 :: <integer> ,
-    :required-init-keyword :x2) (dylan-slot
-  sealed slot %y2 :: <integer> ,
-    :required-init-keyword :y2)) (declare (dylan-modifiers open abstract)))
+(defclass graph-edge-record (graphics-record)
+  ((from-node :initarg :from-node :reader graph-edge-from-node)
+   (to-node :initarg :to-node :reader graph-edge-to-node))
+  (:default-initargs :kind :line :drawing-transform +identity-transform+))
 
 (defmethod match-output-records
-    ((record <graph-edge-record>)
-     &key from-node to-node &allow-other-keys) (declare (dylan-results (true? <boolean>)))
-  (and (eq (graph-edge-from-node node) from-node)
-  (eq (graph-edge-to-node node) to-node)))
+    ((record graph-edge-record) &key from-node to-node &allow-other-keys)
+  ;; The Dylan source accidentally referred to NODE here instead of RECORD.
+  (and (eq (graph-edge-from-node record) from-node)
+       (eq (graph-edge-to-node record) to-node)))
 
-(defclass <line-graph-edge> (<graph-edge-record>) () (declare (dylan-modifiers sealed)))
+(defclass line-graph-edge (graph-edge-record) ())
+(defclass arrow-graph-edge (graph-edge-record) ()
+  (:default-initargs :kind :arrow))
 
-(defmethod handle-repaint
-    ((record <line-graph-edge>) (region <region>) (medium <medium>)) (declare (dylan-results))
-  (ignore region)
-  (with-record-medium-state medium record
-    (draw-line medium (%x1 record) (%y1 record) (%x2 record) (%y2 record))))
-
-(defclass <arrow-graph-edge> (<graph-edge-record>) ((dylan-slot
-  sealed slot %from-head? = nil , :init-keyword :from-head?) (dylan-slot
-  sealed slot %to-head? = nil , :init-keyword :to-head?)) (declare (dylan-modifiers sealed)))
-
-(defmethod handle-repaint
-    ((record <arrow-graph-edge>) (region <region>) (medium <medium>)) (declare (dylan-results))
-  (ignore region)
-  (with-record-medium-state medium record
-    (draw-arrow medium (%x1 record) (%y1 record) (%x2 record) (%y2 record)
-               :from-head? (%from-head? record) :to-head? (%to-head? record))))
-
-(defmethod edge-attachment-points
-    ((parent <graph-node-record>) (child <graph-node-record>) orientation)
- (declare (dylan-results x1 y1 x2 y2))
-  (local (local-method north (node) (declare (dylan-results x y))
-          (multiple-value-bind (left top right bottom) (sheet-edges node))
-          (ignore bottom)
-          (values (floor/ (+ right left) 2) (- top 1)))
-        (local-method south (node) (declare (dylan-results x y))
-          (multiple-value-bind (left top right bottom) (sheet-edges node))
-          (ignore top)
-          (values (floor/ (+ right left) 2) (+ bottom 1)))
-        (local-method west (node) (declare (dylan-results x y))
-          (multiple-value-bind (left top right bottom) (sheet-edges node))
-          (ignore right)
-          (values (- left 1) (floor/ (+ bottom top) 2)))
-        (local-method east (node) (declare (dylan-results x y))
-          (multiple-value-bind (left top right bottom) (sheet-edges node))
-          (ignore left)
-          (values (+ right 1) (floor/ (+ bottom top) 2))))
-  (dylan-select orientation
-    :|vertical| , :|down| =>
-      (multiple-value-bind (x1 y1) (south parent))
-      (multiple-value-bind (x2 y2) (north child))
-      (values x1 y1 x2 y2)
-    :|up| =>
-      (multiple-value-bind (x1 y1) (north parent))
-      (multiple-value-bind (x2 y2) (south child))
-      (values x1 y1 x2 y2)
-    :|horizontal| , :|right| =>
-      (multiple-value-bind (x1 y1) (east parent))
-      (multiple-value-bind (x2 y2) (west child))
-      (values x1 y1 x2 y2)
-    :|left| =>
-      (multiple-value-bind (x1 y1) (west parent))
-      (multiple-value-bind (x2 y2) (east child))
-      (values x1 y1 x2 y2)))
+(defgeneric edge-attachment-points (parent child orientation))
+(defmethod edge-attachment-points ((parent graph-node-record) (child graph-node-record) orientation)
+  (flet ((north (node)
+           (multiple-value-bind (left top right bottom) (sheet-edges node)
+             (declare (ignore bottom))
+             (values (floor (+ right left) 2) (- top 1))))
+         (south (node)
+           (multiple-value-bind (left top right bottom) (sheet-edges node)
+             (declare (ignore top))
+             (values (floor (+ right left) 2) (+ bottom 1))))
+         (west (node)
+           (multiple-value-bind (left top right bottom) (sheet-edges node)
+             (declare (ignore right))
+             (values (- left 1) (floor (+ bottom top) 2))))
+         (east (node)
+           (multiple-value-bind (left top right bottom) (sheet-edges node)
+             (declare (ignore left))
+             (values (+ right 1) (floor (+ bottom top) 2)))))
+    (ecase orientation
+      ((:vertical :down) (multiple-value-call #'values (south parent) (north child)))
+      (:up (multiple-value-call #'values (north parent) (south child)))
+      ((:horizontal :right) (multiple-value-call #'values (east parent) (west child)))
+      (:left (multiple-value-call #'values (west parent) (east child))))))
 
 
 ;/ Useful macros
+;; The CL translation uses functions for these coordinate operations.
 
-(define-macro with-node-breadth-and-depth-functions
-  (dylan-brace (with-node-breadth-and-depth-functions
-       (equal (values ? breadthfun:name ? depthfun:name
-         ? breadth-start-setter:name ? depth-start-setter:name
-         ? depth-incrementor:name ? depth-startfun:name) ?) orientation:expression
-      ? : body))
-    => (dylan-brace let (equal node-bottom
-          (lambda (node) (+ (graph-node-y node) (box-height node))))
-         let (equal node-bottom-setter
-          (lambda (b node) (setf (graph-node-y node) (- b (box-height node)))))
-         let (equal node-right
-          (lambda (node) (+ (graph-node-x node) (box-width node))))
-         let (equal node-right-setter
-          (lambda (r node) (setf (graph-node-x node) (- r (box-width node)))))
-         (equal (let ? breadthfun ? depthfun
-              ? breadth-start-setter ? depth-start-setter ? depth-startfun)
-           (dylan-select ? orientation
-               :|vertical| , :|down| , :|up| =>
-                 (values box-width box-height
-                        graph-node-x-setter
-                        (cond ((values ? (eq orientation :|up|)) node-bottom-setter) (t graph-node-y-setter))
-                        (cond ((values ? (eq orientation :|up|)) node-bottom) (t graph-node-y)))
-               :|horizontal| , :|right| , :|left| =>
-                 (values box-height box-width
-                        graph-node-y-setter
-                        (cond ((values ? (eq orientation :|left|)) node-right-setter) (t graph-node-x-setter))
-                        (cond ((values ? (eq orientation :|left|)) node-right) (t graph-node-x)))))
-         let ? (equal depth-incrementor
-           (dylan-select ? orientation
-               :|vertical| , :|down| , :|horizontal| , :|right| => +
-               :|up| , :|left| => -))
-         ? body))
+(defun graph-breadth (node orientation)
+  (if (member orientation '(:vertical :down :up)) (box-width node) (box-height node)))
+(defun graph-depth (node orientation)
+  (if (member orientation '(:vertical :down :up)) (box-height node) (box-width node)))
+(defun set-graph-breadth (node value orientation)
+  (if (member orientation '(:vertical :down :up))
+      (setf (graph-node-x node) value)
+      (setf (graph-node-y node) value)))
+(defun set-graph-depth (node value orientation)
+  (ecase orientation
+    ((:vertical :down :right :horizontal) (%set-sheet-position node
+       (if (member orientation '(:vertical :down)) (graph-node-x node) value)
+       (if (member orientation '(:vertical :down)) value (graph-node-y node))))
+    (:up (setf (graph-node-y node) (- value (box-height node))))
+    (:left (setf (graph-node-x node) (- value (box-width node))))))
+(defun graph-depth-start (node orientation)
+  (case orientation
+    (:up (+ (graph-node-y node) (box-height node)))
+    (:left (+ (graph-node-x node) (box-width node)))
+    ((:vertical :down) (graph-node-y node))
+    ((:horizontal :right) (graph-node-x node))))
+(defun depth+ (orientation a b)
+  (if (member orientation '(:up :left)) (- a b) (+ a b)))
 
+(defun make-node-children (objects)
+  (make-array (length objects) :adjustable t :fill-pointer (length objects)
+              :initial-contents objects))
+
+(defun call-with-graph-node (target object children function)
+  (if (typep target 'recording-medium)
+      (call-with-record-group
+       target (make-instance 'graph-node-record :object object :node-children children)
+       function)
+      (do-with-new-output-record
+       target (lambda (record) (declare (ignore record)) (funcall function target))
+       :record-class 'graph-node-record :object object :node-children children)))
 
 ;/ Tree graphs
 
-(defclass <tree-graph-record> (<basic-graph-record>) () (declare (dylan-modifiers sealed)))
+(defclass tree-graph-record (basic-graph-record) ())
 
+(defgeneric generate-graph-nodes (graph sheet roots object-printer children-generator
+                                  &key key test))
 (defmethod generate-graph-nodes
-    ((graph <tree-graph-record>) (sheet <output-recording-mixin>) (roots <sequence>)
-     (object-printer <function>) (children-generator <function>)
-     &key (key identity) (test ==)) (declare (dylan-results))
-  (let ((properties (graph-properties graph))))
-  (let ((cutoff-depth (get-property properties :cutoff-depth))))
-  (local (local-method format-node (object &key (depth 1))
-          (block return
-            (when (and cutoff-depth (> depth cutoff-depth))
-              (return))
-            (let ((children (make <stretchy-vector>))) (declare (dylan-type children <stretchy-object-vector>)))
-            (loop for child in children-generator (object) do
-              (let ((node (format-node child :depth (+ depth 1)))))
-              (when (and node (not (member? node children)))
-                (funcall ; Don't add the same node to the children more than
-                ; once, which can come up during redisplay
-                add! children node)))
-            (let ((this-node (with-caret-position-saved sheet
-                  (do-with-new-output-record-1
-                    sheet (lambda (record) (object-printer object sheet))
-                     <graph-node-record> <graph-node-record>-constructor nil
-                     :object object
-                     :node-children children
-                     :key key :test test)))))
-            (let ((parents (vector this-node))))
-            (loop for child in children do
-              (setf (node-parents child) parents))
-            this-node)))
-  (setf (graph-root-nodes graph) (map-as <stretchy-vector> format-node roots)))
+    ((graph tree-graph-record) sheet roots object-printer children-generator
+     &key (key #'identity) (test #'eql))
+  (declare (ignore key test))
+  (let* ((properties (graph-properties graph))
+         (cutoff-depth (getf properties :cutoff-depth)))
+    (labels ((format-node (object depth)
+               (when (and cutoff-depth (> depth cutoff-depth))
+                 (return-from format-node nil))
+               (let ((children nil))
+                 (map nil (lambda (child)
+                            (let ((node (format-node child (+ depth 1))))
+                              ; Don't add the same node to the children more than
+                              ; once, which can come up during redisplay
+                              (when (and node (not (member node children :test #'eq)))
+                                (setf children (append children (list node))))))
+                      (funcall children-generator object))
+                 (let ((node (call-with-graph-node
+                              sheet object (make-node-children children)
+                              (lambda (target) (funcall object-printer object target)))))
+                   (let ((parents (make-node-children (list node))))
+                     (map nil (lambda (child) (setf (node-parents child) parents)) children))
+                   node))))
+      (setf (graph-root-nodes graph)
+            (make-node-children (loop for root across (coerce roots 'vector)
+                                      for node = (format-node root 1) when node collect node)))))
+  graph)
 
 ;--- If anyone desired, it would be extremely easy to add an option which said
 ;--- which way the kids ran - e.g. left-to-right or right-to-left in the case
 ;--- of vertical graphs.  Just change the one remaining "+" to funcalling
 ;--- a new breadth-incrementor function.  - jga 25 Nov 94
-(defmethod layout-graph-nodes
-    ((graph <tree-graph-record>) (sheet <output-recording-mixin>)) (declare (dylan-results))
-  (let ((root-nodes (graph-root-nodes graph))))
-  (let ((properties (graph-properties graph))))
-  (let ((orientation (get-property properties :orientation))))
-  (let ((inter-generation (get-property properties :inter-generation-separation))))
-  (let ((intra-generation (get-property properties :intra-generation-separation))))
-  (let ((most-negative-depth 0)))
-  (let ((start-breadth 0)))
-  (with-node-breadth-and-depth-functions
-     (equal (values breadthfun depthfun
-       breadth-start-setter depth-start-setter
-       depth-incrementor depth-startfun) orientation)
-    (local (local-method layout-graph (root start-depth start-breadth tallest-sibling)
-            (let ((children (node-children root))))
-            (let ((breadth start-breadth)))
-            (let ((root-breadth (breadthfun root))))
-            (let ((breadth-margin (floor/ intra-generation 2))))
-            (let ((tallest-child 0)))
-            (loop for child in children do
-              (max! tallest-child (depthfun child)))
-            (loop for child in children do
-              (inc! breadth breadth-margin)
-              (let ((child-breadth (layout-graph child
-                               (depth-incrementor start-depth tallest-sibling inter-generation)
-                               breadth
-                               tallest-child))))
-              (inc! breadth child-breadth)
-              (inc! breadth breadth-margin))
-            (let ((total-child-breadth (- breadth start-breadth))))
-            (let ((my-breadth (+ start-breadth (floor/ (max 0 (- total-child-breadth root-breadth)) 2)))))
-            (depth-start-setter start-depth root)
-            (breadth-start-setter my-breadth root)
-            (when (empty? children)
-              (min! most-negative-depth
-                   (depth-incrementor start-depth tallest-sibling)))
-            (funcall ; Returns the breadth of the graph as a result
-            max total-child-breadth root-breadth)))
-    (loop for root-node in root-nodes do
-      (inc! start-breadth
-           (layout-graph root-node 0 start-breadth (depthfun root-node))))
-    ; For up and right, we've laid out into negative coordinates.  Correct this.
-    (when (negative? most-negative-depth)
-      (do-sheet-children (lambda (node)
-                          (depth-start-setter (- (depth-startfun node) most-negative-depth) node)) graph))))
-
-(defmethod layout-graph-edges
-    ((graph <tree-graph-record>) (sheet <output-recording-mixin>)
-     &key (edge-class <line-graph-edge>) (edge-initargs (vector))) (declare (dylan-results))
-  (let ((root-nodes (graph-root-nodes graph))))
-  (let ((properties (graph-properties graph))))
-  (let ((orientation (get-property properties :orientation))))
-  (let ((medium-state (sheet-medium-state sheet))))
-  (let ((medium (sheet-medium sheet))))
-  (with-identity-transform medium
-    (with-output-recording-options sheet :draw? nil :record? t
-      (with-new-output-record (equal record sheet)
-                              :record-class <sequence-record>
-                              :parent graph
-        (local (local-method make-edges (parent)
-                (loop for child in node-children (parent) do
-                  (unless (empty? (node-children child))
-                    (make-edges child))
-                  (multiple-value-bind (x1 y1 x2 y2) (edge-attachment-points parent child orientation))
-                  (let ((transform (make <mutable-translation-transform> :tx x1 :ty y1))))
-                  (let ((region (make-bounding-box 0 0 (- x2 x1) (- y2 y1)))))
-                  (let ((edge (apply make edge-class
-                                   :region region :transform transform
-                                   :x1 0 :y1 0 :x2 (- x2 x1) :y2 (- y2 y1)
-                                   :from-node parent :to-node child
-                                   :medium-state medium-state
-                                   edge-initargs))))
-                  (add-child record edge))))
-        (loop for root-node in root-nodes do
-          (make-edges root-node))))))
+(defgeneric layout-graph-nodes (graph sheet))
+(defmethod layout-graph-nodes ((graph tree-graph-record) sheet)
+  (declare (ignore sheet))
+  (let* ((properties (graph-properties graph))
+         (orientation (getf properties :orientation :horizontal))
+         (inter-generation (getf properties :inter-generation-separation 20))
+         (intra-generation (getf properties :intra-generation-separation 10))
+         (most-negative-depth 0)
+         (start-breadth 0))
+    (labels ((layout (root start-depth start-breadth tallest-sibling)
+               (let* ((children (coerce (node-children root) 'list))
+                      (breadth start-breadth)
+                      (root-breadth (graph-breadth root orientation))
+                      (breadth-margin (floor intra-generation 2))
+                      (tallest-child (reduce #'max children :key
+                                             (lambda (node) (graph-depth node orientation))
+                                             :initial-value 0)))
+                 (dolist (child children)
+                   (incf breadth breadth-margin)
+                   (incf breadth
+                         (layout child
+                                 (depth+ orientation start-depth (+ tallest-sibling inter-generation))
+                                 breadth tallest-child))
+                   (incf breadth breadth-margin))
+                 (let* ((total-child-breadth (- breadth start-breadth))
+                        (my-breadth (+ start-breadth
+                                       (floor (max 0 (- total-child-breadth root-breadth)) 2))))
+                   (set-graph-depth root start-depth orientation)
+                   (set-graph-breadth root my-breadth orientation)
+                   (when (null children)
+                     (setf most-negative-depth
+                           (min most-negative-depth
+                                (depth+ orientation start-depth tallest-sibling))))
+                   ; Returns the breadth of the graph as a result
+                   (max total-child-breadth root-breadth)))))
+      (map nil (lambda (root)
+                 (incf start-breadth
+                       (layout root 0 start-breadth (graph-depth root orientation))))
+           (graph-root-nodes graph))
+      ; For up and right, we've laid out into negative coordinates.  Correct this.
+      ;; Here :LEFT names the negative horizontal direction.
+      (when (minusp most-negative-depth)
+        (do-sheet-children
+         (lambda (node)
+           (when (graph-node-p node)
+             (set-graph-depth node
+                              (- (graph-depth-start node orientation) most-negative-depth)
+                              orientation)))
+         graph))))
+  graph)
 
 
 ;/ Directed graphs, both acyclic and cyclic
 
-(defclass <dag-graph-record> (<basic-graph-record>) ((dylan-slot
-  sealed slot %n-generations :: <integer> = 0)) (declare (dylan-modifiers sealed)))
+(defclass dag-graph-record (basic-graph-record)
+  ((generations :initform 0)
+   (ordered-nodes :initform nil :accessor graph-ordered-nodes)))
+
+(defun ensure-vector-push (item vector)
+  (unless (find item vector :test #'eq)
+    (let ((length (length vector)))
+      (unless (array-has-fill-pointer-p vector)
+        (setf vector (make-array (max 1 length) :adjustable t :fill-pointer length
+                                 :initial-contents vector)))
+      (vector-push-extend item vector)))
+  vector)
 
 (defmethod generate-graph-nodes
-    ((graph <dag-graph-record>) (sheet <output-recording-mixin>) (roots <sequence>)
-     (object-printer <function>) (children-generator <function>)
-     &key (key identity) (test ==)) (declare (dylan-results))
-  (let ((properties (graph-properties graph))))
-  (let ((cutoff-depth (get-property properties :cutoff-depth))))
-  (let ((node-table (graph-node-table graph))))
-  (let ((root-nodes (make <stretchy-vector>))) (declare (dylan-type root-nodes <stretchy-object-vector>)))
-  (local (local-method do-children (function node)
-          (do function (children-generator node)))
-        (local-method new-node-function (parent-object parent-record child-object nothing)
-          (ignore nothing)
-          (let ((child-record (with-caret-position-saved sheet
-                (do-with-new-output-record-1
-                  sheet (lambda (record) (object-printer child-object sheet))
-                   <graph-node-record> <graph-node-record>-constructor nil
-                   :object child-object
-                   :node-children (make <stretchy-vector>)
-                   :node-parents (make <stretchy-vector>)
-                   :key key :test test)))))
-          ; This guarantees that the next phase will have at least one
-          ; node from which to start.  Otherwise the entire graph gets
-          ; lost.  If the first node isn't really a root, it will be
-          ; deleted from the set of roots when the cycle is detected.
-          (when (empty? root-nodes)
-            (add! root-nodes child-record))
-          (old-node-function parent-object parent-record child-object child-record))
-        (local-method old-node-function (parent-object parent-record child-object child-record)
-          (ignore parent-object child-object)
-          (let ((old-generation (node-generation child-record))))
-          (funcall ; Set the generation of this node to 1 greater than the parent,
-          ; and keep track of the highest generation encountered.
-          max! (%n-generations graph)
-               (max! (node-generation child-record)
-                    (cond (parent-record (+ (node-generation parent-record) 1)) (t 0))))
-          ; If the child-record got its generation adjusted, then we must
-          ; adjust the generation-number of already-processed children,
-          ; and their children, etc.
-          (unless (eq (node-generation child-record) old-generation)
-            (increment-generation child-record))
-          ; Preserve the ordering of the nodes
-          (when parent-record
-            (unless (member? parent-record (node-parents child-record))
-              (add! (node-parents child-record) parent-record))
-            (unless (member? child-record (node-children parent-record))
-              (add! (node-children parent-record) child-record)))
-          child-record)
-        (local-method increment-generation (record)
-          (let ((new-generation (+ (node-generation record) 1))))
-          (loop for child in node-children (record) do
-            ; Remember which generation the child belonged to.
-            (let ((old-generation (node-generation child))))
-            (max! (%n-generations graph)
-                 (max! (node-generation child) new-generation))
-            ; If it has changed, fix up the next generation recursively.
-            (unless (>= (node-generation child) old-generation)
-              (increment-generation child)))))
-  (traverse-graph roots do-children node-table key
-                 new-node-function old-node-function :max-depth cutoff-depth)
-  (do (lambda (node)
-       (when (and (graph-node? node)
-             (empty? (node-parents node)))
-         (add-new! root-nodes node)))
-     node-table)
-  (setf (graph-root-nodes graph) root-nodes))
+    ((graph dag-graph-record) sheet roots object-printer children-generator
+     &key (key #'identity) (test #'eql))
+  (let* ((properties (graph-properties graph))
+         (cutoff-depth (getf properties :cutoff-depth))
+         (node-table (or (graph-node-table graph)
+                         (make-hash-table :test (if (eq test #'equal) #'equal #'eql))))
+         (first-node nil)
+         (ordered nil))
+    (labels ((new-node (parent-object parent-record child-object nothing)
+               (declare (ignore parent-object nothing))
+               (let ((record (call-with-graph-node
+                              sheet child-object (make-array 0 :adjustable t :fill-pointer 0)
+                              (lambda (target) (funcall object-printer child-object target)))))
+                 (setf (node-parents record) (make-array 0 :adjustable t :fill-pointer 0))
+                 (push record ordered)
+                 ; This guarantees that the next phase will have at least one
+                 ; node from which to start.  Otherwise the entire graph gets
+                 ; lost.  If the first node isn't really a root, it will be
+                 ; deleted from the set of roots when the cycle is detected.
+                 (unless first-node (setf first-node record))
+                 (link-node parent-record record)
+                 record))
+             (old-node (parent-object parent-record child-object child-record)
+               (declare (ignore parent-object child-object))
+               (link-node parent-record child-record)
+               child-record)
+             (link-node (parent child)
+               (when parent
+                 ; Set the generation of this node to 1 greater than the parent,
+                 ; and keep track of the highest generation encountered.
+                 (setf (node-generation child)
+                       (max (node-generation child) (+ (node-generation parent) 1))
+                       (slot-value graph 'generations)
+                       (max (slot-value graph 'generations) (node-generation child)))
+                 ;; The original also adjusted descendants as visited nodes moved:
+                 ; If the child-record got its generation adjusted, then we must
+                 ; adjust the generation-number of already-processed children,
+                 ; and their children, etc.
+                 ; Preserve the ordering of the nodes
+                 (setf (node-parents child) (ensure-vector-push parent (node-parents child))
+                       (node-children parent) (ensure-vector-push child (node-children parent))))))
+      ;; The original descendant update compared generation numbers:
+      ; Remember which generation the child belonged to.
+      ; If it has changed, fix up the next generation recursively.
+      (traverse-graph
+       roots (lambda (function node) (map nil function (funcall children-generator node)))
+       node-table key #'new-node #'old-node :max-depth cutoff-depth))
+    (setf ordered (nreverse ordered))
+    (let ((root-nodes (remove-if (lambda (node) (plusp (length (node-parents node)))) ordered)))
+      (setf (graph-root-nodes graph) (make-node-children (or root-nodes
+                                                           (when first-node (list first-node))))
+            (graph-ordered-nodes graph) ordered)))
+  graph)
 
-(defclass <generation-descriptor> (<object>) ((dylan-slot
-  sealed slot generation-generation :: <integer> = 0 ,        ; generation number
-    :init-keyword :generation) (dylan-slot
-  sealed slot generation-breadth :: <integer> = 0) (dylan-slot        ; sum of breadth of all nodes in this generation
-  sealed slot generation-depth :: <integer> = 0) (dylan-slot        ; maximum depth of any node in this generation
-  sealed slot generation-start-depth :: <integer> = 0 ,        ; starting depth position for this generation
-    :init-keyword :start-depth) (dylan-slot
-  sealed slot generation-size :: <integer> = 0) (dylan-slot                ; number of nodes in this generation
-  ; "Temporaries" used during placement
-  sealed slot generation-breadth-so-far :: <integer> = 0 , ; running placement on the breadth axis
-    :init-keyword :start-breadth) (dylan-slot
-  sealed slot generation-inner-breadth-separation :: <integer> = 0) (dylan-slot
-  sealed slot generation-edge-breadth-separation :: <integer> = 0) (dylan-slot
-  sealed slot generation-touched? :: <boolean> = nil)) (declare (dylan-modifiers sealed))        ; if #t, use inner breadth separation
-)
+(defclass generation-descriptor ()
+  ((generation :initarg :generation :reader generation-generation) ; generation number
+   (breadth :initform 0 :accessor generation-breadth) ; sum of breadth of all nodes in this generation
+   (depth :initform 0 :accessor generation-depth) ; maximum depth of any node in this generation
+   (start-depth :initform 0 :accessor generation-start-depth) ; starting depth position for this generation
+   (size :initform 0 :accessor generation-size) ; number of nodes in this generation
+   ; "Temporaries" used during placement
+   (breadth-so-far :initform 0 :accessor generation-breadth-so-far))) ; running placement on the breadth axis
+;; The original tracked which generations used inner breadth separation:
+; if #t, use inner breadth separation
 
-(defmethod layout-graph-nodes
-    ((graph <dag-graph-record>) (sheet <output-recording-mixin>)) (declare (dylan-results))
-  (let ((root-nodes (graph-root-nodes graph))))
-  (let ((node-table (graph-node-table graph))))
-  (let ((n-generations (%n-generations graph))))
-  (let ((properties (graph-properties graph))))
-  (let ((orientation (get-property properties :orientation))))
-  (let ((center-nodes? (get-property properties :center-nodes?))))
-  (let ((inter-generation (get-property properties :inter-generation-separation))))
-  (let ((intra-generation (get-property properties :intra-generation-separation))))
-  (let ((start-x 0)))
-  (let ((start-y 0)))
-  (unless (empty? root-nodes)
-    (local (local-method %set-sheet-position-yx (record y x)
-            (%set-sheet-position record x y)))
-    (local (local-method do-children (function node)
-            (do function (node-children node)))
-          (local-method traverse (new-node-function old-node-function)
-            (traverse-graph root-nodes do-children node-table identity
-                           new-node-function old-node-function)))
-    (multiple-value-bind (breadthfun depthfun set-positionfun start-breadth start-depth) (dylan-select orientation
-          :|vertical| , :|down| , :|up| =>
-            (values box-width box-height %set-sheet-position start-x start-y)
-          :|horizontal| , :|right| , :|left| =>
-            (values box-height box-width %set-sheet-position-yx start-y start-x)))
-    (let ((generation-descriptors (make <simple-vector> :size (+ n-generations 1)))))
-    (let ((max-gen-breadth 0)))
-    (let ((broadest-gen-descr nil)))
-    (loop for generation :: <integer> from 0 to n-generations do
-      (setf (aref generation-descriptors generation) (make <generation-descriptor>
-                                                 :generation generation
-                                                 :start-breadth start-breadth)))
-    (when (or (eq orientation :|up|) (eq orientation :|left|))
-      (setf generation-descriptors (reverse! generation-descriptors)))
+(defmethod layout-graph-nodes ((graph dag-graph-record) sheet)
+  (declare (ignore sheet))
+  (let* ((nodes (graph-ordered-nodes graph))
+         (properties (graph-properties graph))
+         (orientation (getf properties :orientation :horizontal))
+         (center-nodes (getf properties :center-nodes))
+         (inter-generation (getf properties :inter-generation-separation 20))
+         (intra-generation (getf properties :intra-generation-separation 10))
+         (n-generations (slot-value graph 'generations))
+         (descriptors (make-array (1+ n-generations))))
+    (dotimes (generation (1+ n-generations))
+      (setf (aref descriptors generation)
+            (make-instance 'generation-descriptor :generation generation)))
     ; Determine the breadth and depth of each generation
-    (local (local-method collect-node-size (p ph child-node nothing)
-            (ignore p ph nothing)
-            (let ((descr (find-element generation-descriptors
-                                   (lambda (gd)
-                                     (equal (generation-generation gd) (node-generation child-node)))))))
-            (inc! (generation-size descr))
-            (inc! (generation-breadth descr) (breadthfun child-node))
-            (max! (generation-depth descr) (depthfun child-node))))
-    (traverse collect-node-size ignore)
+    (dolist (node nodes)
+      (let ((descriptor (aref descriptors (min n-generations (node-generation node)))))
+        (incf (generation-size descriptor))
+        (incf (generation-breadth descriptor) (graph-breadth node orientation))
+        (setf (generation-depth descriptor)
+              (max (generation-depth descriptor) (graph-depth node orientation)))))
     ; Determine max-breadth and starting-depth
-    (let ((depth-so-far start-depth)))
-    (loop for descr in generation-descriptors do
-      (let ((gen-breadth (generation-breadth descr))))
-      (when (or (not broadest-gen-descr) (> gen-breadth max-gen-breadth))
-        (setf max-gen-breadth gen-breadth)
-        (setf broadest-gen-descr descr))
-      (setf (generation-start-depth descr) depth-so-far)
-      (inc! depth-so-far (+ inter-generation (generation-depth descr))))
-    (funcall ; Determine breadth-spacing
-    inc! max-gen-breadth (* intra-generation (generation-size broadest-gen-descr)))
-    (loop for descr in generation-descriptors do
-      (let ((excess (floor/ (- max-gen-breadth (generation-breadth descr))
-                          (max (generation-size descr) 1)))))
-      (setf (generation-inner-breadth-separation descr) excess)
-      (setf (generation-edge-breadth-separation descr) (floor/ excess 2)))
-    (local (local-method place-node (p ph child-node nothing)
-            (ignore p ph nothing)
-            (let ((descr (find-element generation-descriptors
-                                   (lambda (gd)
-                                     (equal (generation-generation gd) (node-generation child-node)))))))
-            (inc! (generation-breadth-so-far descr)
-                 (cond ((generation-touched? descr)
-                   (generation-inner-breadth-separation descr))
-                 (t
-                   (setf (generation-touched? descr) t)
-                   (generation-edge-breadth-separation descr))))
-            (set-positionfun child-node
-                            (generation-breadth-so-far descr)
-                            (cond (center-nodes?
-                              (+ (generation-start-depth descr)
-                              (floor/ (- (generation-depth descr) (depthfun child-node)) 2)))
-                            (t
-                              (generation-start-depth descr))))
-            (inc! (generation-breadth-so-far descr) (breadthfun child-node))))
-    (traverse place-node ignore)))
+    (let ((depth 0)
+          (widest (reduce #'max descriptors :key #'generation-breadth :initial-value 0)))
+      (dotimes (generation (1+ n-generations))
+        (let ((descriptor (aref descriptors generation)))
+          (setf (generation-start-depth descriptor) depth)
+          (incf depth (+ inter-generation (generation-depth descriptor)))))
+      ; Determine breadth-spacing
+      (dotimes (generation (1+ n-generations))
+        (let* ((descriptor (aref descriptors generation))
+               (count (generation-size descriptor))
+               (free (max 0 (- widest (generation-breadth descriptor)
+                                (* intra-generation (max 0 (1- count))))))
+               (edge-margin (floor free 2)))
+          (setf (generation-breadth-so-far descriptor) edge-margin)
+          (dolist (node nodes)
+            (when (= (min n-generations (node-generation node)) generation)
+              (set-graph-breadth node (generation-breadth-so-far descriptor) orientation)
+              (let ((start (generation-start-depth descriptor)))
+                (when center-nodes
+                  (incf start (floor (- (generation-depth descriptor)
+                                        (graph-depth node orientation)) 2)))
+                (set-graph-depth node start orientation))
+              (incf (generation-breadth-so-far descriptor)
+                    (+ (graph-breadth node orientation) intra-generation)))))))
+    (let ((minimum 0))
+      (dolist (node nodes)
+        (setf minimum (min minimum (graph-node-x node) (graph-node-y node))))
+      (when (minusp minimum)
+        (dolist (node nodes)
+          (%set-sheet-position node (- (graph-node-x node) minimum)
+                               (- (graph-node-y node) minimum))))))
+  graph)
 
-(defmethod layout-graph-edges
-    ((graph <dag-graph-record>) (sheet <output-recording-mixin>)
-     &key (edge-class <line-graph-edge>) (edge-initargs (vector))) (declare (dylan-results))
-  (let ((root-nodes (graph-root-nodes graph))))
-  (let ((node-table (graph-node-table graph))))
-  (let ((properties (graph-properties graph))))
-  (let ((orientation (get-property properties :orientation))))
-  (let ((medium-state (sheet-medium-state sheet))))
-  (let ((medium (sheet-medium sheet))))
-  (unless (empty? root-nodes)
-    (local (local-method do-children (function node)
-            (do function (node-children node))))
-    (with-identity-transform medium
-      (with-output-recording-options sheet :draw? nil :record? t
-        (with-new-output-record (equal record sheet)
-                                :record-class <sequence-record>
-                                :parent graph
-          (local (local-method make-edge (parent ph child ch)
-                  (ignore ph ch)
-                  (when parent
-                    (multiple-value-bind (x1 y1 x2 y2) (edge-attachment-points parent child orientation))
-                    (let ((transform (make <mutable-translation-transform> :tx x1 :ty y1))))
-                    (let ((region (make-bounding-box 0 0 (- x2 x1) (- y2 y1)))))
-                    (let ((edge (apply make edge-class
-                                     :region region :transform transform
-                                     :x1 0 :y1 0 :x2 (- x2 x1) :y2 (- y2 y1)
-                                     :from-node parent :to-node child
-                                     :medium-state medium-state
-                                     edge-initargs))))
-                    (add-child record edge))))
-          (traverse-graph root-nodes do-children node-table identity
-                         make-edge make-edge))))))
+
+;/ Graph edges
+
+(defun add-graph-edge (target parent child orientation edge-class edge-initargs)
+  (multiple-value-bind (x1 y1 x2 y2) (edge-attachment-points parent child orientation)
+    (let* ((medium (recording-target-medium target))
+           (kind (if (subtypep edge-class 'arrow-graph-edge) :arrow :line))
+             (arguments (append (list x1 y1 x2 y2) (copy-list edge-initargs)))
+             (state (sheet-medium-state target))
+             (region (if medium (graphic-bounds medium kind arguments +identity-transform+)
+                         (make-bounding-box (min x1 x2) (min y1 y2)
+                                            (max x1 x2) (max y1 y2))))
+             (edge (make-instance edge-class :kind kind :arguments arguments
+                                  :drawing-transform +identity-transform+
+                                  :medium-state state :region region
+                                  :from-node parent :to-node child)))
+        (add-output-record target edge)
+        edge)))
+
+(defun call-with-edge-group (graph target function)
+  (if (typep target 'recording-medium)
+      (let ((group (make-instance 'sequence-record)))
+        (do-with-output-record target group
+                               (lambda (record) (declare (ignore record))
+                                 (funcall function target)))
+        (add-child graph group)
+        group)
+      (do-with-new-output-record target (lambda (record) (declare (ignore record))
+                                                        (funcall function target))
+                                 :record-class 'sequence-record :parent graph)))
+
+(defgeneric layout-graph-edges (graph sheet &key edge-class edge-initargs))
+(defmethod layout-graph-edges ((graph basic-graph-record) sheet
+                               &key (edge-class 'line-graph-edge) (edge-initargs nil))
+  (let ((orientation (getf (graph-properties graph) :orientation :horizontal)))
+    (labels ((draw-edge (target parent child)
+               (add-graph-edge target parent child orientation edge-class edge-initargs))
+             (tree-edges (parent target)
+               (loop for child across (node-children parent) do
+                 (draw-edge target parent child)
+                 (tree-edges child target))))
+      (call-with-edge-group
+       graph sheet
+       (lambda (target)
+         (if (typep graph 'dag-graph-record)
+             (dolist (parent (graph-ordered-nodes graph))
+               (loop for child across (node-children parent) do
+                 (draw-edge target parent child)))
+             (loop for root across (graph-root-nodes graph) do
+               (tree-edges root target)))))))
+  (recompute-region graph)
+  graph)
+
 
 ; ROOTS is a sequence of the roots of the graph.
 ; CHILD-MAPPER is a function of two arguments, a function and an object
@@ -546,96 +455,139 @@ end)
 ;--- decline to descend into its children, then find that node again
 ;--- through a shorter path.  If you really want to fix this, write a
 ;--- breadth-first descent of the graph.
-(defmethod traverse-graph
-    ((roots <sequence>) (child-mapper <function>) node-table (key <function>)
-     (new-node-function <function>) (old-node-function <function>)
-     &key (max-depth (false-or <integer>) nil)) (declare (dylan-results))
-  (remove-all-keys! node-table)
-  (local (local-method traverse (parent-object parent-hashval object max-depth)
-          (let ((object-hashval (new-node-function parent-object parent-hashval object nil))))
-          (setf (gethash node-table (key object)) object-hashval)
-          (when max-depth (dec! max-depth))
-          (unless (equal max-depth 0)
-            (local (local-method traverse1 (child-object)
-                    (let ((child-key (key child-object))))
-                    (multiple-value-bind (child-hashval found?) (gethash node-table child-key))
-                    (cond (found?
-                      (old-node-function object object-hashval child-object child-hashval))
-                    (t
-                      (traverse object object-hashval child-object max-depth)))))
-            (child-mapper traverse1 object))))
-  (do (lambda (root) (traverse nil nil root max-depth)) roots))
+(defun traverse-graph (roots child-mapper node-table key new-node-function old-node-function
+                       &key max-depth)
+  (clrhash node-table)
+  (labels ((traverse (parent-object parent-hashval object depth)
+             (let ((object-hashval (funcall new-node-function parent-object parent-hashval object nil)))
+               (setf (gethash (funcall key object) node-table) object-hashval)
+               (when depth (decf depth))
+               (unless (eql depth 0)
+                 (funcall child-mapper
+                          (lambda (child-object)
+                            (let ((child-key (funcall key child-object)))
+                              (multiple-value-bind (child-hashval found)
+                                  (gethash child-key node-table)
+                                (if found
+                                    (funcall old-node-function object object-hashval
+                                             child-object child-hashval)
+                                    (traverse object object-hashval child-object depth)))))
+                          object)))))
+    (map nil (lambda (root)
+               (unless (nth-value 1 (gethash (funcall key root) node-table))
+                 (traverse nil nil root max-depth)))
+         roots))
+  node-table)
 
 
 ;/ The grapher
 
-(defparameter *inter-generation-separation* 20 (declare (dylan-type *inter-generation-separation* <integer>)))
-(defparameter *intra-generation-separation* 10 (declare (dylan-type *intra-generation-separation* <integer>)))
+(defparameter *inter-generation-separation* 20)
+(defparameter *intra-generation-separation* 10)
+
+(defgeneric format-graph-from-roots
+    (sheet roots object-printer children-generator &rest options &key &allow-other-keys))
+(defmethod format-graph-from-roots
+    ((sheet recording-medium) roots object-printer children-generator
+     &rest options &key x y (orientation :horizontal) merge-duplicates
+       (merge-duplicates? merge-duplicates) (key #'identity) (test #'eql) table-class
+       children-predicate (graph-class (if merge-duplicates? 'dag-graph-record 'tree-graph-record))
+       center-nodes (center-nodes? center-nodes) maximize-generations
+       (maximize-generations? maximize-generations) cutoff-depth
+       (edge-class 'line-graph-edge) (edge-initargs nil)
+       (inter-generation-separation *inter-generation-separation*)
+       (intra-generation-separation *intra-generation-separation*)
+       (store-objects t) (store-objects? store-objects) &allow-other-keys)
+  (declare (ignore options table-class))
+  (%format-graph-from-roots
+   sheet roots object-printer children-generator x y orientation merge-duplicates?
+   key test children-predicate graph-class center-nodes? maximize-generations? cutoff-depth
+   edge-class edge-initargs inter-generation-separation intra-generation-separation store-objects? nil))
 
 (defmethod format-graph-from-roots
-    ((sheet <output-recording-mixin>) (roots <sequence>)
-     (object-printer <function>) (children-generator <function>)
-     &key x y (orientation :|horizontal|)
-          (merge-duplicates? nil)
-          (key identity) (test ==) (table-class <object-table>)
-          (children-predicate nil)
-          (graph-class (cond (merge-duplicates? <dag-graph-record>) (t <tree-graph-record>)))
-          (center-nodes? nil) (maximize-generations? nil)
-          (cutoff-depth (false-or <integer>) nil)
-          (edge-class <line-graph-edge>) (edge-initargs (vector))
-          (inter-generation-separation <integer> *inter-generation-separation*)
-          (intra-generation-separation <integer> *intra-generation-separation*)
-          (store-objects? t) (move-caret? t))
- (declare (dylan-results (record <basic-graph-record>)))
-  (unless merge-duplicates?
-    (setf ; Guarantees that each object in the graph is unique...
-    key vector)
-    (setf test ==))
-  (let ((node-table (make table-class))) (declare (dylan-type node-table <table>)))
-  (let ((properties (vector :orientation orientation
-                          :center-nodes? center-nodes?
-                          :cutoff-depth cutoff-depth
-                          :merge-duplicates? merge-duplicates?
-                          :maximize-generations maximize-generations?
-                          :inter-generation-separation inter-generation-separation
-                          :intra-generation-separation intra-generation-separation))))
-  (let ((graph-record (with-output-recording-options sheet :draw? nil :record? t
-        (with-end-of-line-action sheet :|allow|
-          (with-end-of-page-action sheet :|allow|
-            (with-new-output-record (equal graph-record sheet)
-                                    :record-class graph-class
-                                    :children-generator children-generator
-                                    :children-predicate children-predicate
-                                    :node-table node-table
-                                    :properties properties
-              (generate-graph-nodes graph-record sheet
-                                   roots object-printer children-generator
-                                   :key key :test test)
-              graph-record)))))))
-  (block
-    (layout-graph-nodes graph-record sheet)
-    (when (find-key (graph-root-nodes graph-record)
-                   (lambda (node) (not (empty? (node-children node)))))
-      (funcall ; Don't bother with edges if there are only root nodes
-      layout-graph-edges graph-record sheet
-                         :edge-class edge-class :edge-initargs edge-initargs))
-  (dylan-cleanup
+    ((sheet output-recording-mixin) roots object-printer children-generator
+     &rest options &key x y (orientation :horizontal) merge-duplicates
+       (merge-duplicates? merge-duplicates) (key #'identity) (test #'eql) table-class
+       children-predicate (graph-class (if merge-duplicates? 'dag-graph-record 'tree-graph-record))
+       center-nodes (center-nodes? center-nodes) maximize-generations
+       (maximize-generations? maximize-generations) cutoff-depth
+       (edge-class 'line-graph-edge) (edge-initargs nil)
+       (inter-generation-separation *inter-generation-separation*)
+       (intra-generation-separation *intra-generation-separation*)
+       (store-objects t) (store-objects? store-objects) (move-caret t) (move-caret? move-caret)
+     &allow-other-keys)
+  (declare (ignore options table-class))
+  (%format-graph-from-roots
+   sheet roots object-printer children-generator x y orientation merge-duplicates?
+   key test children-predicate graph-class center-nodes? maximize-generations? cutoff-depth
+   edge-class edge-initargs inter-generation-separation intra-generation-separation store-objects?
+   move-caret?))
+
+(defun %format-graph-from-roots
+    (sheet roots object-printer children-generator x y orientation merge-duplicates
+     key test children-predicate graph-class center-nodes maximize-generations cutoff-depth
+     edge-class edge-initargs inter-generation-separation intra-generation-separation
+     store-objects move-caret)
+  ;; The original used unique keys for graphs with duplicate merging disabled:
+  ; Guarantees that each object in the graph is unique...
+  (let* ((properties (list :orientation orientation :center-nodes center-nodes
+                           :cutoff-depth cutoff-depth :merge-duplicates merge-duplicates
+                           ; MAXIMIZE-GENERATIONS is an original layout placeholder.
+                           :maximize-generations maximize-generations
+                           :inter-generation-separation inter-generation-separation
+                           :intra-generation-separation intra-generation-separation))
+         (node-table (make-hash-table :test (cond ((eq test #'equal) #'equal)
+                                                  ((eq test #'equalp) #'equalp)
+                                                  ((eq test #'eql) #'eql) (t #'eq))))
+         (graph nil))
+    (if (typep sheet 'recording-medium)
+        (let ((new-graph (make-instance graph-class :children-generator children-generator
+                                        :children-predicate children-predicate :node-table node-table
+                                        :properties properties)))
+          (setf graph new-graph)
+          (call-with-record-group
+           sheet new-graph
+           (lambda (target)
+             (generate-graph-nodes new-graph target roots object-printer children-generator
+                                   :key key :test test))))
+        (setf graph
+              (do-with-output-recording-options
+               sheet
+               (lambda ()
+                 (do-with-new-output-record
+                  sheet
+                  (lambda (record)
+                    (generate-graph-nodes record sheet roots object-printer children-generator
+                                          :key key :test test))
+                  :record-class graph-class :children-generator children-generator
+                  :children-predicate children-predicate :node-table node-table :properties properties))
+               :draw nil :record t)))
+    (layout-graph-nodes graph sheet)
+    ; Don't bother with edges if there are only root nodes
+    (when (some (lambda (node) (plusp (length (node-children node))))
+                (if (typep graph 'dag-graph-record)
+                    (graph-ordered-nodes graph)
+                    (graph-root-nodes graph)))
+      (layout-graph-edges graph sheet :edge-class edge-class :edge-initargs edge-initargs))
     ; Flush any references to the user's objects if he doesn't want
     ; them stored
-    (unless store-objects?
-      (do-sheet-children (lambda (node) (setf (node-object node) nil))
-                        graph-record))
-    (setf (funcall ; We're going to free the node table as we exit, so make sure
+    (unless store-objects
+      (do-sheet-children (lambda (node)
+                           (when (graph-node-p node) (setf (node-object node) nil)))
+                         graph))
+    ; We're going to free the node table as we exit, so make sure
     ; there are no pointers to it
-    graph-node-table graph-record) nil)))
-  (cond ((and x y)
-    (%set-sheet-position graph-record x y))
-  (t
-    (multiple-value-bind (x y) (sheet-caret-position sheet))
-    (%set-sheet-position graph-record x y)))
-  (recompute-region graph-record)
-  (when (sheet-drawing? sheet)
-    (repaint-sheet graph-record $everywhere))
-  (when move-caret?
-    (move-caret-beyond-output-record sheet graph-record))
-  graph-record)
+    (setf (graph-node-table graph) nil)
+    (if (and x y)
+        (%set-sheet-position graph x y)
+        (if (typep sheet 'recording-medium)
+            (%set-sheet-position graph (or x 0) (or y 0))
+            (multiple-value-bind (x y) (sheet-caret-position sheet)
+              (%set-sheet-position graph x y))))
+    (recompute-region graph)
+    (when (and (not (typep sheet 'recording-medium))
+               (sheet-drawing-p sheet) (sheet-medium sheet))
+      (replay-output-record graph (sheet-medium sheet)))
+    (when (and move-caret (not (typep sheet 'recording-medium)))
+      (move-caret-beyond-output-record sheet graph))
+    graph))

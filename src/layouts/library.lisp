@@ -5,14 +5,11 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-library duim-layouts
-  use dylan
+(defpackage #:cluim.layouts
+  (:use #:cl #:cluim)
+  (:nicknames #:duim-layouts))
 
-  use duim-utilities
-  use duim-geometry
-  use duim-dcs
-  use duim-sheets
-  use duim-graphics
-
-  export duim-layouts
-  export duim-layouts-internals)
+(defpackage #:cluim.layouts-internals
+  (:use #:cl #:cluim.layouts #:cluim.utilities
+        #:cluim.geometry-internals #:cluim.dcs-internals #:cluim.sheets-internals)
+  (:nicknames #:duim-layouts-internals))

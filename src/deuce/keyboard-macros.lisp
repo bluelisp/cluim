@@ -5,106 +5,46 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim.deuce)
+
 ;/ Keyboard macros
 
-(defclass <keyboard-macro> (<object>) ((dylan-slot
-  sealed slot keyboard-macro-closed? :: <boolean> = nil) (dylan-slot
-  sealed slot keyboard-macro-items :: <stretchy-object-vector> = make (<stretchy-vector>))) (declare (dylan-modifiers sealed)))
+(defstruct keyboard-macro recording-p playing-p items)
 
-(defclass <keyboard-macro-item> (<object>) ((dylan-slot
-  sealed constant slot %command ,
-    :required-init-keyword :command) (dylan-slot
-  sealed constant slot %character ,
-    :required-init-keyword :character) (dylan-slot
-  sealed constant slot %modifiers :: <integer> ,
-    :required-init-keyword :modifiers) (dylan-slot
-  sealed constant slot %numeric-arg :: <integer> ,
-    :required-init-keyword :numeric-arg) (dylan-slot
-  sealed constant slot %numeric-arg-state :: <argument-state> ,
-    :required-init-keyword :numeric-arg-state)) (declare (dylan-modifiers sealed)))
+(defun start-keyboard-macro (macro)
+  (when (or (keyboard-macro-recording-p macro) (keyboard-macro-playing-p macro))
+    (error "A keyboard macro is already active."))
+  (setf (keyboard-macro-items macro) nil (keyboard-macro-recording-p macro) t))
 
+(defun finish-keyboard-macro (macro)
+  (unless (keyboard-macro-recording-p macro)
+    (error "No keyboard macro is being recorded."))
+  (setf (keyboard-macro-recording-p macro) nil
+        (keyboard-macro-items macro) (nreverse (keyboard-macro-items macro))))
 
-(define-command start-keyboard-macro frame
-    "Start defining a keyboard macro."
-  (let ((window (frame-window frame))) (declare (dylan-type window <basic-window>)))
-  (let ((kbdmac (frame-keyboard-macro frame))))
-  (cond ((and kbdmac (not (keyboard-macro-closed? kbdmac)))
-    (command-error "You are already defining a keyboard macro; cancelled"))
-  (t
-    (setf (frame-keyboard-macro frame) (make <keyboard-macro>))
-    (display-message window "Defining keyboard macro...")))
-  (setf (frame-last-command-type frame) :|macro|))
+(defun abort-keyboard-macro-definition (macro)
+  (when (keyboard-macro-recording-p macro)
+    (setf (keyboard-macro-recording-p macro) nil (keyboard-macro-items macro) nil)
+    t))
 
-(define-command finish-keyboard-macro frame
-    "Finish defining a keyboard macro."
-  (let ((window (frame-window frame))) (declare (dylan-type window <basic-window>)))
-  (let ((kbdmac (frame-keyboard-macro frame))))
-  (cond ((or (not kbdmac) (keyboard-macro-closed? kbdmac))
-    (command-error "You are not defining a keyboard macro"))
-  (t
-    (setf (keyboard-macro-closed? kbdmac) t)
-    (display-message window "Keyboard macro defined")))
-  (setf (frame-last-command-type frame) :|macro|))
-
-(defmethod abort-keyboard-macro-definition
-    ((frame <editor-state-mixin>)) (declare (dylan-modifiers sealed)) (declare (dylan-results (aborted? <boolean>)))
-  (let ((kbdmac (frame-keyboard-macro frame))))
-  (cond ((and kbdmac (not (keyboard-macro-closed? kbdmac)))
-    (setf (frame-keyboard-macro frame) nil)
-    t)
-  (t
-    nil)))
-
-(define-command execute-keyboard-macro frame
-    (concatenate 'string "Call the last keyboard macro you defined.
-"
-    "With a numeric argument, calls the macro that many times.")
-  (let ((window (frame-window frame))) (declare (dylan-type window <basic-window>)))
-  (let ((buffer (window-buffer window))) (declare (dylan-type buffer <basic-buffer>)))
-  (let ((kbdmac (frame-keyboard-macro frame))))
-  (dylan-case
-    (not kbdmac) =>
-      (command-error "There is no keyboard macro currently defined")
-    (not (keyboard-macro-closed? kbdmac)) =>
-      (command-error "You can't execute a macro while you are defining it")
-    otherwise =>
-      (block
-        (let ((n (frame-numeric-arg frame))))
-        (loop for i :: <integer> from 0 below n do
-          (do-execute-keyboard-macro frame kbdmac))
-      (dylan-exception e :: <command-error>
-        (when (command-error-format-string e)
-          (apply display-error-message
-                (command-error-window e)
-                (command-error-format-string e) (command-error-format-arguments e)))
-        nil))
-      (let ((section (line-section (bp-line (window-point window))))))
-      (let ((history (and buffer (buffer-undo-history buffer :section section)))))
-      (when history
-        (multiple-value-bind (n-undo n-redo) (undo-history-state history))
-        (window-note-undo/redo window (not (equal n-undo 0)) (not (equal n-redo 0))))))
+(defun record-keyboard-macro-item (macro command arguments)
+  (when (keyboard-macro-recording-p macro)
+    (push (cons command (mapcar (lambda (value) (if (stringp value) (copy-seq value) value))
+                                arguments))
+          (keyboard-macro-items macro))))
 
 ; NB: Be sure to look at 'execute-command' if you change this!
-(defmethod do-execute-keyboard-macro
-    ((frame <editor-state-mixin>) (kbdmac <keyboard-macro>)) (declare (dylan-results))
-  (loop for item :: <keyboard-macro-item> in keyboard-macro-items (kbdmac) do
-    (setf (frame-command frame) (%command item))
-    (setf (frame-command-character frame) (%character item))
-    (setf (frame-command-modifiers frame) (%modifiers item))
-    (setf (frame-numeric-arg frame) (%numeric-arg item))
-    (setf (frame-numeric-arg-state frame) (%numeric-arg-state item))
-    (let ((command (%command item))))
-    (command frame)
-    (setf (frame-last-command frame) command)
-    (setf (frame-command-state frame) (standard-command-table (frame-command-set frame)))
-    (unless (eq (frame-last-command-type frame) :|number|)
-      (setf (frame-numeric-arg frame) 1)
-      (setf (frame-numeric-arg-state frame) nil))
-    (unless (eq (frame-last-command-type frame) :|line-motion|)
-      (let ((window (frame-window frame))) (declare (dylan-type window <basic-window>)))
-      (let ((buffer (window-buffer window))) (declare (dylan-type buffer (false-or <basic-buffer>))))
-      (let ((mode (and buffer (buffer-major-mode buffer)))))
-      (let ((bp (window-point window))))
-      (setf (window-goal-x-position window)
-        (cond (mode (index->position (bp-line bp) mode window (bp-index bp)))
-           (t 0))))))
+;; The pane executes the resolved command and its recorded arguments.
+(defun replay-keyboard-macro (macro executor &key (count 1))
+  "Execute the recorded commands and their original arguments COUNT times."
+  (check-type count (integer 0))
+  (when (or (keyboard-macro-recording-p macro) (keyboard-macro-playing-p macro))
+    (error "Finish the active keyboard macro first."))
+  (unless (keyboard-macro-items macro) (error "No keyboard macro is defined."))
+  (setf (keyboard-macro-playing-p macro) t)
+  (unwind-protect
+       (dotimes (index count)
+         (dolist (item (keyboard-macro-items macro))
+           (apply executor (car item) (cdr item))))
+    (setf (keyboard-macro-playing-p macro) nil)))

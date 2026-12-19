@@ -5,212 +5,190 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim.deuce)
+
 ;/ Composite buffers
 
-(defclass <composite-buffer-mixin> (<buffer>) () (declare (dylan-modifiers open abstract)))
+(defun shared-buffer-source-homes (buffer)
+  "Return the owning file buffers for an independent view of shared source sections."
+  (unless (buffer-source-container buffer)
+    (remove-duplicates
+     (remove nil (mapcar (lambda (node) (section-home-buffer (node-section node))) (buffer-nodes buffer))))))
 
-(defmethod composite-buffer?
-    ((buffer <buffer>)) (declare (dylan-results (composite? (singleton nil))))
-  nil)
+(defun save-shared-buffer-sources (buffer &key backup)
+  "Save each source file represented in BUFFER and mark the shared view saved."
+  (with-deuce-edit-lock
+    (let ((homes (shared-buffer-source-homes buffer)))
+      (unless (and homes (every (lambda (node) (section-home-buffer (node-section node))) (buffer-nodes buffer)))
+        (error "Every section in ~A needs a source file before saving the view." (buffer-name buffer)))
+      (let ((paths (mapcar (lambda (home)
+                             (if (buffer-modified-p home) (save-buffer home :backup backup) (buffer-pathname home)))
+                           homes)))
+        (mark-buffer-saved buffer)
+        paths))))
 
-(defmethod composite-buffer?
-    ((buffer <composite-buffer-mixin>)) (declare (dylan-modifiers sealed inline)) (declare (dylan-results (composite? (singleton t))))
-  t)
+(defun source-home-point (point)
+  "Find POINT's position in the file that owns its section."
+  (let* ((node (bp-node point))
+         (section (when node (node-section node)))
+         (home (when section (section-home-buffer section))))
+    (when home (project-point-into-buffer point home))))
 
-(defmethod buffer-section-separator-style
-    ((buffer <composite-buffer-mixin>)) (declare (dylan-results (style <section-separator-style>)))
-  :|always|)
-
-
-; When we add a section node to a composite buffer, establish a two-way
-; associated between the composite buffer and any other buffers that
-; use the section
-(defmethod add-node!
-    ((buffer <composite-buffer-mixin>) (node <section-node>)
-     &key (after (type-union <basic-node> (one-of nil :|start| :|end|)) :|end|)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (ignore after)
-  (next-method)
-  (let ((section (node-section node))))
-  (do-associated-buffers other :: (equal <basic-buffer> *editor-frame*))
-    (when (and (not (eq buffer other))
-          (buffer-contains-section? other section))
-      (unless (member? buffer (buffer-associated-buffers other))
-        (push! (buffer-associated-buffers other) buffer))
-      (unless (member? other (buffer-associated-buffers buffer))
-        (push! (buffer-associated-buffers buffer) other))))
-end (local-method add-node! (dylan:semicolon)
-
-(defmethod remove-node!
-    ((buffer <composite-buffer-mixin>) (node <section-node>)) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (let ((section (node-section node))))
-  (do-associated-buffers other :: (equal <basic-buffer> *editor-frame*))
-    (when (and (not (eq buffer other))
-          (buffer-contains-section? other section))
-      (setf (buffer-associated-buffers other) (remove! (buffer-associated-buffers other) buffer))))
-  (next-method)) remove-node!
-
-(defmethod buffer-default-pathname
-    ((buffer <composite-buffer-mixin>)) (declare (dylan-results (pathname <pathname>)))
-  "definitions")
-
-; Composite buffers save like file buffers, but the 'save-buffer' method
-; write out all of the associated file buffers.  Cool, huh?
-(defmethod saves-like-file-buffer?
-    ((buffer <composite-buffer-mixin>)) (declare (dylan-results (saves? <boolean>)))
-  t)
-
-; Saving a composite buffer causes all of the associated buffers to be saved.
-; Note the "Save As" just saves the text of the buffer to the specified location,
-; as it would for any other kind of buffer.
-(defmethod save-buffer
-    ((buffer <composite-buffer-mixin>)
-     &key (frame *editor-frame*) editor)
- (declare (dylan-results (pathname (false-or <pathname>)) condition))
-  (let ((editor (or editor (frame-editor frame)))))
-  (let ((window (frame-window frame))))
-  (let ((buffers (make <stretchy-vector>))) (declare (dylan-type buffers <stretchy-object-vector>)))
-  ; Do this the hard way, so that we only offer to save buffers
-  ; that have been modified by way of this composite buffer
-  (loop for node = buffer-start-node (buffer) then node-next (node) ,
-       :until ~ node do
-    (let ((section (node-section node))) (declare (dylan-type section <basic-section>)))
-    (when (> (section-modification-tick section) (section-sectionization-tick section))
-      (let ((home-buffer (section-home-buffer section :editor editor))))
-      (when (and home-buffer (file-buffer? home-buffer))
-        (add-new! buffers home-buffer))))
-  (do-save-all-files frame buffers (curry display-message window))
-  (funcall ;--- A kludgy way of indicating the save succeeded...
-  values "all home files" nil))
-
-(defmethod kill-buffer
-    ((buffer <composite-buffer-mixin>)
-     &key (frame *editor-frame*) editor no-exit-frame) (declare (dylan-modifiers sealed)) (declare (dylan-results))
-  (ignore editor no-exit-frame)
-  (loop for node = buffer-start-node (buffer) then node-next (node) ,
-       :until ~ node do
-    (let ((section (node-section node))))
-    (do-associated-buffers other :: (equal <basic-buffer> frame))
-      (when (and (not (eq buffer other))
-            (buffer-contains-section? other section))
-        (setf (buffer-associated-buffers other) (remove! (buffer-associated-buffers other) buffer)))))
-  (next-method)
-end (local-method kill-buffer (dylan:semicolon)
-
-
-; A command that will get us from a section to its home buffer...
-(define-command edit-home-definition frame , &key section
-    "Edit this definition in its home buffer."
-  (let ((window (frame-window frame))) (declare (dylan-type window <basic-window>)))
-  (let ((buffer (frame-buffer frame))) (declare (dylan-type buffer <basic-buffer>)))
-  (when (composite-buffer? buffer)
-    (let ((section (or section (line-section (bp-line (point)))))))
-    (let ((home (section-home-buffer section))))
-    (when (and home (not (eq home buffer)))
-      (select-buffer-in-appropriate-window window home
-                                          :line (section-start-line section))))
-  (setf (frame-last-command-type frame) :|motion|))
-
-
-(defclass <composite-buffer>
-    (<composite-buffer-mixin> <non-file-buffer-mixin> <basic-buffer>) () (declare (dylan-modifiers sealed)))
-
-(define-domain make sealed singleton (<composite-buffer>))
-(define-domain initialize sealed <composite-buffer>)
-
+(defun make-definition-view (point)
+  "Create an editable buffer sharing the definition section at POINT."
+  (let ((node (bp-node point)))
+    (unless (and (typep node 'definition-node) (node-definition-name node))
+      (error "Select a definition in a sectioned source file."))
+    (make-buffer :name (node-definition-name node) :major-mode (buffer-major-mode (bp-buffer point))
+                 :sections (list (node-section node)))))
 
 ;/ Special-purpose buffers for browsing
 
-(defclass <definition-browsing-buffer>
-    (<composite-buffer-mixin>
-     <basic-special-purpose-buffer>) ((dylan-slot
-  ; The definition we'll browse
-  ; Back-end clients get to define exactly what a definition is...
-  sealed constant slot browsing-buffer-definition ,
-    :required-init-keyword :definition) (dylan-slot
-  ; The name-key applied to the definition gives a string
-  sealed constant slot browsing-buffer-name-key :: <function> ,
-    :required-init-keyword :name-key) (dylan-slot
-  ; A format string for generating the name of the buffer, or #f
-  ; (in which case the subclass may supply a 'buffer-name' method)
-  sealed constant slot %format-string :: false-or (<string>) = nil ,
-    :init-keyword :format-string) (dylan-slot
-  sealed slot %browsing-buffer-name :: false-or (<byte-string>) = nil) (dylan-slot
-  ; The generator applied to the definition produces a sequence of sections
-  sealed constant slot browsing-buffer-generator :: <function> ,
-    :required-init-keyword :generator) (dylan-slot
-  sealed constant slot %node-class :: subclass (<definition-node>) = <definition-node> ,
-    :init-keyword :node-class)) (declare (dylan-modifiers open abstract)))
+(defclass definition-browsing-buffer (buffer)
+  ((definition :initarg :definition :reader browsing-buffer-definition)
+   (generator :initarg :generator :reader browsing-buffer-generator)))
 
-(defmethod buffer-name
-    ((buffer <definition-browsing-buffer>)) (declare (dylan-results (name <string>)))
-  (or (%browsing-buffer-name buffer)
-  (progn
-      (let ((definition (browsing-buffer-definition buffer))))
-      (let ((name-key (browsing-buffer-name-key buffer))))
-      (let ((name (format-to-string (or (%format-string buffer) "%s") (name-key definition)))))
-      (setf (%browsing-buffer-name buffer) name)
-      name)))
+(defun generated-definition-sections (definition generator)
+  (or (coerce (funcall generator definition) 'list) (list (make-empty-section))))
 
-(defmethod revert-buffer
-    ((buffer <definition-browsing-buffer>)
-     &key (buffer-filler (false-or <function>) fill-definition-browsing-buffer) major-mode)
- (declare (dylan-results (reverted? <boolean>)))
-  (ignore major-mode)
-  ; Reset the timestamps on the buffer
-  ; Since the undo history is per-section, we don't need to reset it
-  (let ((tick (tick))))
-  (setf (buffer-modification-tick buffer) tick)
-  (setf (buffer-save-tick buffer) tick)
-  ; Now go read the contents of the buffer
-  (when buffer-filler
-    (buffer-filler buffer))
-  t)
+(defun make-definition-browsing-buffer (definition generator &key (name-key #'princ-to-string) (mode :fundamental))
+  "Make a view over the source sections returned by GENERATOR for DEFINITION."
+  (with-deuce-edit-lock
+    (make-instance 'definition-browsing-buffer :definition definition :generator generator
+                   :name (funcall name-key definition) :major-mode mode
+                   :sections (generated-definition-sections definition generator))))
 
-(defmethod fill-definition-browsing-buffer
-    ((buffer <definition-browsing-buffer>)) (declare (dylan-results))
-  (let ((definition (browsing-buffer-definition buffer))))
-  (let ((generator (browsing-buffer-generator buffer))))
-  (let ((sections (generator definition))) (declare (dylan-type sections (false-or <sequence>))))
-  (setf (buffer-start-node buffer) nil)
-  (setf (buffer-end-node buffer) nil)
-  (cond ((and sections (not (empty? sections)))
-    (loop for section :: <basic-section> in sections do
-      (let ((node (make-section-node buffer section
-                                   :node-class (%node-class buffer)))))
-      (add-node! buffer node)))
-  (t
-    ; No definitions, so make an empty section node for the buffer
-    (let ((node (make-empty-section-node buffer))))
-    (add-node! buffer node))))
+(defun refresh-definition-browsing-buffer (buffer)
+  "Run the view's generator again and preserve positions in retained source sections."
+  (with-deuce-edit-lock
+    (let ((sections (generated-definition-sections (browsing-buffer-definition buffer)
+                                                    (browsing-buffer-generator buffer)))
+          (nodes (buffer-nodes buffer)))
+      (check-section-list sections)
+      (unless (equal sections (mapcar #'node-section nodes))
+        (let* ((new (loop for section in sections
+                          collect (or (find section nodes :key #'node-section) (make-section-node section))))
+               (spans (layout-view-spans new nil)))
+          (replace-layout-projection buffer (layout-view-spans nodes nil) spans
+                                     (format nil "~{~A~}" (mapcar #'fifth spans)))
+          (detach-buffer-history buffer)
+          (update-buffer-nodes buffer new)))
+      (mark-buffer-saved buffer))))
+
+;/ Definition browsing
+
+(defstruct source-definition name type buffer start end signature)
+
+(defgeneric definition-interval (object))
+
+(defmethod definition-interval ((definition source-definition))
+  (let ((buffer (source-definition-buffer definition)))
+    (make-interval (char-index->bp buffer (source-definition-start definition))
+                   (char-index->bp buffer (source-definition-end definition)))))
+
+(defmethod definition-interval ((node definition-node))
+  (make-interval (interval-start-bp node) (interval-end-bp node)))
+
+(defgeneric buffer-definitions (mode buffer))
+(defmethod buffer-definitions ((mode major-mode) (buffer buffer)) nil)
+
+(defmethod buffer-definitions ((mode xml-mode) (buffer buffer))
+  (loop for token in (parse-source buffer)
+        when (and (null (syntax-token-parent token))
+                  (member (syntax-token-kind token) '(:open :atom))
+                  (syntax-token-key token))
+          collect (make-source-definition :name (syntax-token-key token) :type "element" :buffer buffer
+                                          :start (syntax-token-start token)
+                                          :end (syntax-token-end (or (syntax-token-mate token) token)))))
+
+(defmethod buffer-definitions ((mode dylan-mode) (buffer buffer))
+  (let ((text (buffer-text buffer)))
+    (loop for (token . rest) on (remove :comment (parse-source buffer) :key #'syntax-token-kind)
+          when (dylan-top-level-form-p token text)
+            collect (make-source-definition :name "begin ... end" :type "top-level-form" :buffer buffer
+                                            :start (syntax-token-start token)
+                                            :end (syntax-token-end (or (syntax-token-mate token) token)))
+          when (dylan-definition-token-p token text)
+            append
+            (let* ((type (dylan-definition-type-token rest))
+                   (name (dylan-definition-name-token type rest))
+                   (close (or (syntax-token-mate token)
+                              (find-if (lambda (item)
+                                         (and (null (syntax-token-parent item))
+                                              (equal ";" (syntax-token-key item))))
+                                       rest :end (position-if (lambda (item) (dylan-definition-token-p item text)) rest)))))
+              ;; A directive may be incomplete while the user is typing it.
+              (when name
+                (let* ((name-string (token-source-text name text))
+                       (type-string (syntax-token-key type))
+                       (signature (make-dylan-signature
+                                   :name name-string :type type-string
+                                   :parameters (dylan-signature-parameters-from-tokens
+                                                type-string (cdr (member name rest)) text))))
+                  (list (make-source-definition
+                         :name name-string :type type-string :buffer buffer :signature signature
+                         :start (syntax-token-start token)
+                         :end (syntax-token-end (or close name))))))))))
+
+(defun editor-definitions (editor)
+  "Return current source definitions from the open buffers in EDITOR."
+  (loop for buffer in (editor-buffers editor)
+        append (buffer-definitions (buffer-major-mode buffer) buffer)))
+
+(defun source-name-prefix-p (prefix name)
+  (and (<= (length prefix) (length name))
+       (string-equal prefix name :end2 (length prefix))))
+
+(defun xml-element-completions (buffer prefix)
+  "Return longer element names in BUFFER matching the case-sensitive PREFIX."
+  (remove-duplicates
+   (loop for token in (parse-source buffer)
+         for name = (syntax-token-key token)
+         when (and name (< (length prefix) (length name))
+                   (string= prefix name :end2 (length prefix)))
+           collect name)
+   :test #'string= :from-end t))
+
+(defun source-atom-completions (buffer prefix &optional before)
+  "Return distinct longer atoms matching PREFIX, preferring nearby earlier atoms."
+  (let* ((text (buffer-text buffer))
+         (tokens (parse-source buffer))
+         (before (or before (length text))))
+    (remove-duplicates
+     (loop for token in (append (reverse (remove-if-not (lambda (token) (<= (syntax-token-end token) before)) tokens))
+                               (remove-if (lambda (token) (<= (syntax-token-end token) before)) tokens))
+           when (eq (syntax-token-kind token) :atom)
+             append (let ((name (token-source-text token text)))
+                      (when (and (> (length name) (length prefix)) (source-name-prefix-p prefix name))
+                        (list name))))
+     :test #'string-equal :from-end t)))
 
 
-;/ Class and function browsing buffer classes
+(defmethod definition-interval ((point bp))
+  (let* ((buffer (bp-buffer point))
+         (offset (bp->char-index point))
+         (definition (find-if (lambda (definition)
+                                (<= (source-definition-start definition) offset
+                                    (source-definition-end definition)))
+                              (buffer-definitions (buffer-major-mode buffer) buffer)
+                              :from-end t)))
+    (cond (definition (definition-interval definition))
+          ((not (typep (buffer-major-mode buffer) 'language-mode))
+           (let ((node (bp-node point)))
+             (when node (make-interval (interval-start-bp node) (interval-end-bp node))))))))
 
-(defclass <subclasses-browsing-buffer>
-    (<definition-browsing-buffer>) ((dylan-slot
-  keyword :format-string = "Subclasses of %s")) (declare (dylan-modifiers sealed)))
+(defun relevant-function-interval (point)
+  (or (and (typep (buffer-major-mode (bp-buffer point)) 'language-mode)
+           (definition-interval point))
+      (multiple-value-call #'make-interval (atom-under-bp point))))
 
-
-(defclass <superclasses-browsing-buffer>
-    (<definition-browsing-buffer>) ((dylan-slot
-  keyword :format-string = "Superclasses of %s")) (declare (dylan-modifiers sealed)))
-
-
-(defclass <class-methods-browsing-buffer>
-    (<definition-browsing-buffer>) ((dylan-slot
-  keyword :format-string = "Methods of class %s")) (declare (dylan-modifiers sealed)))
-
-
-(defclass <generic-function-methods-browsing-buffer>
-    (<definition-browsing-buffer>) ((dylan-slot
-  keyword :format-string = "Methods of generic function of %s")) (declare (dylan-modifiers sealed)))
-
-
-(defclass <callers-browsing-buffer>
-    (<definition-browsing-buffer>) ((dylan-slot
-  keyword :format-string = "Callers of %s")) (declare (dylan-modifiers sealed)))
-
-
-(defclass <callees-browsing-buffer>
-    (<definition-browsing-buffer>) ((dylan-slot
-  keyword :format-string = "Callees of %s")) (declare (dylan-modifiers sealed))))
+(defun source-definition-boundary (point forward)
+  "Find the next definition end or previous definition start relative to POINT."
+  (let* ((buffer (bp-buffer point)) (offset (bp->char-index point))
+         (definitions (buffer-definitions (buffer-major-mode buffer) buffer))
+         (boundary (if forward #'source-definition-end #'source-definition-start))
+         (definition (find-if (lambda (item) (if forward (> item offset) (< item offset)))
+                              definitions :key boundary :from-end (not forward))))
+    (if definition (char-index->bp buffer (funcall boundary definition))
+        (copy-bp (if forward (interval-end-bp buffer) (interval-start-bp buffer)) :moving nil))))

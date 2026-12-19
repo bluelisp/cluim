@@ -5,4 +5,7 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(play-tic-tac-toe)
+
+(in-package #:cluim.tic-tac-toe)
+
+;; The executable entry point PLAY-TIC-TAC-TOE is called by the standalone launcher.

@@ -5,9 +5,7 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
-(define-library tic-tac-toe
-  use common-dylan
-  use system
-  use duim
-  export tic-tac-toe)
 
+(defpackage #:cluim.tic-tac-toe
+  (:use #:cl #:cluim)
+  (:export #:ttt-frame #:play-tic-tac-toe))

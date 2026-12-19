@@ -5,115 +5,84 @@
 ;;;               All rights reserved.
 ;;; License:      See License.txt in this distribution for details.
 ;;; Warranty:     Distributed WITHOUT WARRANTY OF ANY KIND
+
+(in-package #:cluim.reference-tests)
+
+(export 'run-upstream-dialog-tests)
+
 ;/ Dialog class tests
 
-(define-test test-<dialog-frame>
+(defun test-<dialog-frame> ()
   ;---*** Fill this in...
-)
+  (check-true "dialog-frame is a frame" (subtypep 'dialog-frame 'frame)))
 
-(define-test test-<property-frame>
+(defun test-<property-frame> ()
   ;---*** Fill this in...
-)
+  (check-true "property-frame is a dialog-frame" (subtypep 'property-frame 'dialog-frame)))
 
-(define-test test-<property-page>
-  ;---*** Fill this in...
-)
+;; Upstream has no assertions for TEST-<PROPERTY-PAGE>.
+;---*** Fill this in...
 
-(define-test test-<wizard-frame>
-    :expected-to-fail-reason "https://github.com/dylan-lang/opendylan/issues/1295"
+(defun test-<wizard-frame> ()
+  ;; Upstream records an expected failure for issue 1295.
   (test-wizards))
 
-(define-test test-<wizard-page>
-  ;---*** Fill this in...
-)
+;; Upstream has no assertions for TEST-<WIZARD-PAGE>.
+;---*** Fill this in...
 
 
 ;/ Dialog test suites
 
-(define-test notify-user-test
-  ;---*** Fill this in!
-  nil)
-
-(define-test choose-file-test
-  ;---*** Fill this in!
-  nil)
-
-(define-test choose-directory-test
-  ;---*** Fill this in!
-  nil)
-
-(define-test choose-color-test
-  ;---*** Fill this in!
-  nil)
-
-(define-test choose-text-style-test
-  ;---*** Fill this in!
-  nil)
-
-(define-test choose-from-dialog-test
-  ;---*** Fill this in!
-  nil)
-
-(define-test choose-from-menu-test
-  ;---*** Fill this in!
-  nil)
+;; NOTIFY-USER-TEST
+;---*** Fill this in!
+;; CHOOSE-FILE-TEST
+;---*** Fill this in!
+;; CHOOSE-DIRECTORY-TEST
+;---*** Fill this in!
+;; CHOOSE-COLOR-TEST
+;---*** Fill this in!
+;; CHOOSE-TEXT-STYLE-TEST
+;---*** Fill this in!
+;; CHOOSE-FROM-DIALOG-TEST
+;---*** Fill this in!
+;; CHOOSE-FROM-MENU-TEST
+;---*** Fill this in!
 
 
 ;/ Wizard tests
 
-(define-frame <test-wizard> <wizard-frame>
-  pane (first-button frame)
-    (make <button> :label "One")
-  pane (second-button frame)
-    (make <button> :label "Two")
-  pane (first-page frame)
-    (vertically
-      (first-button frame))
-  pane (second-page frame)
-    (vertically
-      (second-button frame)))
+(define-frame test-wizard (wizard-frame)
+  (:pane (first-button frame) (make-instance 'push-button :label "One"))
+  (:pane (second-button frame) (make-instance 'push-button :label "Two"))
+  (:pane (first-page frame) (make-instance 'column-layout :children (list (first-button frame))))
+  (:pane (second-page frame) (make-instance 'column-layout :children (list (second-button frame)))))
 
-(defmethod initialize
-    ((wizard <test-wizard>) &key :frame-manager framem &allow-other-keys) (declare (dylan-results))
-  (setf (dialog-pages wizard)
-    (with-frame-manager framem
-         (vector (first-page wizard) (second-page wizard))))
-  (next-method))
+(defmethod initialize-instance :before ((wizard test-wizard) &key frame-manager)
+  (with-frame-manager (frame-manager)
+    (setf (dialog-pages wizard) (vector (first-page wizard) (second-page wizard)))))
 
-(defmethod test-wizards
-    () (declare (dylan-results))
-  (let ((framem (find-test-frame-manager))))
-  (let ((wizard nil)))
-  (check-true "wizard-frame first page is default"
-             (progn
-               (setf wizard (make-test-frame <test-wizard>))
-               (setf (dialog-current-page wizard) (first-page wizard))))
-  (when wizard
-    (check-false "wizard-frame back button is disabled and mapped"
-               (progn
-                 (let ((back-button (dialog-back-button wizard))))
-                 (and (not (gadget-enabled? back-button)) (sheet-mapped? back-button))))
-    (check-true "wizard-frame next button is enabled and mapped"
-               (progn
-                 (let ((next-button (dialog-next-button wizard))))
-                 (and (gadget-enabled? next-button) (sheet-mapped? next-button))))
-    (check-true "wizard-frame exit button is enabled and unmapped"
-               (progn
-                 (let ((exit-button (dialog-exit-button wizard))))
-                 (and (gadget-enabled? exit-button) (not (sheet-mapped? exit-button)))))
-    (check-true "wizard-frame cancel button is enabled and mapped"
-               (progn
-                 (let ((cancel-button (dialog-cancel-button wizard))))
-                 (and (gadget-enabled? cancel-button) (sheet-mapped? cancel-button))))))
+(defun test-wizards ()
+  (let ((wizard (make-test-frame 'test-wizard)))
+    (unwind-protect
+         (let ((back (dialog-back-button wizard))
+               (next (dialog-next-button wizard))
+               (exit (dialog-exit-button wizard))
+               (cancel (dialog-cancel-button wizard)))
+           (check-equal "wizard-frame first page is default"
+                        (dialog-current-page wizard) (first-page wizard))
+           (check-false "wizard-frame back button is disabled" (gadget-enabled-p back))
+           (check-true "wizard-frame next button is enabled and mapped"
+                       (and (gadget-enabled-p next) (sheet-mapped-p next)))
+           (check-true "wizard-frame exit button is enabled and unmapped"
+                       (and (gadget-enabled-p exit) (not (sheet-mapped-p exit))))
+           (check-true "wizard-frame cancel button is enabled and mapped"
+                       (and (gadget-enabled-p cancel) (sheet-mapped-p cancel))))
+      (destroy-frame wizard))))
 
 
 ;/ Define the menus test suite
 
-(define-suite duim-dialogs-suite
-  test notify-user-test
-  test choose-file-test
-  test choose-directory-test
-  test choose-color-test
-  test choose-text-style-test
-  test choose-from-dialog-test
-  test choose-from-menu-test)
+(defun run-upstream-dialog-tests ()
+  (test-<dialog-frame>)
+  (test-<property-frame>)
+  (test-<wizard-frame>))
