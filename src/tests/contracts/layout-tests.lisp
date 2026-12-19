@@ -109,7 +109,11 @@
     (dolist (origin '((13 29) (40 58)))
       (destructuring-bind (left top) origin
         (allocate-space scroller left top 180 140)
-        (assert (equal (list (+ left 2) (+ top 2) 158 118) (bounds viewport)))))))
+        (assert (equal (list (+ left 2) (+ top 2) 158 118) (bounds viewport)))
+        (assert (equal (list (+ left 2) (+ top 120) 158 18)
+                       (bounds (sheet-horizontal-scroll-bar viewport))))
+        (assert (equal (list (+ left 160) (+ top 2) 18 118)
+                       (bounds (sheet-vertical-scroll-bar viewport))))))))
 
 (defun test-invalidation ()
   (let* ((a (make-instance 'flexible)) (b (make-instance 'flexible))
