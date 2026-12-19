@@ -390,12 +390,18 @@
       (cancel-gadget-interaction slider)
       (call-next-method)))
 
+(defgeneric range-thumb-color (gadget start size travel))
+
+(defmethod range-thumb-color ((gadget range-gadget) start size travel)
+  (declare (ignore start size travel))
+  (if (gadget-enabled-p gadget) #x7194c6 #xa9b2bf))
+
 (defmethod paint-sheet ((gadget range-gadget) (medium medium) region)
   (declare (ignore region))
   (multiple-value-bind (w h) (paint-gadget-face gadget medium #xe5eaf0)
     (when (and (> w 4) (> h 4))
-      (multiple-value-bind (start size) (range-geometry gadget)
-        (let ((color (if (gadget-enabled-p gadget) #x7194c6 #xa9b2bf)))
+      (multiple-value-bind (start size travel) (range-geometry gadget)
+        (let ((color (range-thumb-color gadget start size travel)))
           (if (eq (gadget-orientation gadget) :vertical)
               (draw-rectangle medium 2 (+ 2 start) (- w 2) (+ 2 start size) :filled t :color color)
               (draw-rectangle medium (+ 2 start) 2 (+ 2 start size) (- h 2) :filled t :color color)))))))

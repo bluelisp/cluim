@@ -16,7 +16,8 @@
 ;;; Scroll bars implement the inclusive range convention used by scrollers.
 
 (defclass scroll-bar (slug-gadget-mixin range-gadget)
-  ((scrolling-sheets :initform nil :reader scrolling-sheets))
+  ((scrolling-sheets :initform nil :reader scrolling-sheets)
+   (thumb-pointer :initform nil :accessor scroll-bar-thumb-pointer))
   (:default-initargs :orientation :vertical :value-range '(0 100) :increment 1))
 
 (defmethod initialize-instance :around ((bar scroll-bar) &rest options &key (orientation :vertical))
@@ -59,6 +60,57 @@
 (defmethod range-thumb-size ((bar scroll-bar) length)
   (let ((total (+ (- (range-max bar) (range-min bar)) (gadget-value-increment bar))))
     (min length (max 10 (round (* length (gadget-slug-size bar)) total)))))
+
+(defun pointer-over-scroll-bar-thumb-p (bar start size travel)
+  (let ((position (scroll-bar-thumb-pointer bar)))
+    (when (and position (plusp travel))
+      (multiple-value-bind (width height) (sheet-size bar)
+        (let* ((vertical (eq (gadget-orientation bar) :vertical))
+               (axis (if vertical (cdr position) (car position)))
+               (cross-axis (if vertical (car position) (cdr position)))
+               (cross-size (if vertical width height)))
+          (and (<= 2 cross-axis) (< cross-axis (- cross-size 2))
+               (<= (+ 2 start) axis) (< axis (+ 2 start size))))))))
+
+(defmethod range-thumb-color ((bar scroll-bar) start size travel)
+  (gadget-theme-color
+   (gadget-theme bar)
+   (cond ((not (gadget-effectively-enabled-p bar)) :scroll-bar-disabled-thumb)
+         ((and (plusp travel)
+               (or (range-dragging-p bar)
+                   (pointer-over-scroll-bar-thumb-p bar start size travel)))
+          :scroll-bar-active-thumb)
+         (t :scroll-bar-thumb))))
+
+(defun update-scroll-bar-thumb-pointer (bar position)
+  (multiple-value-bind (start size travel) (range-geometry bar)
+    (let ((color (range-thumb-color bar start size travel)))
+      (setf (scroll-bar-thumb-pointer bar) position)
+      (unless (eql color (range-thumb-color bar start size travel))
+        (repaint bar)))))
+
+(defmethod handle-event :after ((bar scroll-bar) (event pointer-motion-event))
+  (update-scroll-bar-thumb-pointer
+   bar (unless (typep event 'pointer-exit-event)
+         (cons (event-x event) (event-y event)))))
+
+(defmethod handle-event :after ((bar scroll-bar) (event button-press-event))
+  (when (gadget-left-click-p event)
+    (setf (scroll-bar-thumb-pointer bar) (cons (event-x event) (event-y event)))
+    (repaint bar)))
+
+(defmethod handle-event :after ((bar scroll-bar) (event button-release-event))
+  (when (gadget-left-click-p event)
+    (setf (scroll-bar-thumb-pointer bar) (cons (event-x event) (event-y event)))
+    (repaint bar)))
+
+(defmethod cancel-gadget-interaction ((bar scroll-bar))
+  (when (or (range-dragging-p bar) (scroll-bar-thumb-pointer bar))
+    (release-pointer bar)
+    (setf (slot-value bar 'drag-start) nil
+          (scroll-bar-thumb-pointer bar) nil)
+    (unless (sheet-destroyed-p bar) (repaint bar))
+    t))
 
 (defmethod range-page-amount ((bar scroll-bar))
   (max (gadget-value-increment bar) (gadget-slug-size bar)))

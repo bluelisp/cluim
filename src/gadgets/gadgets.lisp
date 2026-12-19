@@ -128,7 +128,9 @@
   '(:surface #xf0f3f7 :foreground #x18212e :border #x808b99
     :hover-surface #xe5ecf6 :pressed-surface #xdce7fb :selected-surface #xd4e3fb
     :selected-indicator #x245bb4 :disabled-foreground #x75808f
-    :disabled-surface #xebedf0 :focus #x245bb4 :separator #x808b99))
+    :disabled-surface #xebedf0 :focus #x245bb4 :separator #x808b99
+    :scroll-bar-thumb #x909caa :scroll-bar-active-thumb #x7194c6
+    :scroll-bar-disabled-thumb #xc4ccd6))
 
 (defstruct (gadget-theme (:constructor %make-gadget-theme) (:conc-name %theme-))
   (parent nil :read-only t)
